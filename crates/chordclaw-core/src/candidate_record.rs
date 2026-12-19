@@ -34,12 +34,10 @@ impl CandidateFormulaSummary {
     }
 
     pub(crate) fn has_degree_not_in(self, degree: u8, missing: PitchSet) -> bool {
-        for pitch in 0..12 {
-            if self.degree_by_pitch[pitch] == degree && missing.bits & (1u16 << pitch) == 0 {
-                return true;
-            }
-        }
-        false
+        self.degree_by_pitch
+            .iter()
+            .enumerate()
+            .any(|(pitch, &value)| value == degree && missing.bits & (1u16 << pitch) == 0)
     }
 
     pub(crate) fn has_degree(self, degree: u8) -> bool {
