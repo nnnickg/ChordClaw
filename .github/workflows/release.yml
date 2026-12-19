@@ -63,22 +63,18 @@ jobs:
           version="$(bash ./scripts/chordclaw-version.sh)"
           os="$(uname -s | tr '[:upper:]' '[:lower:]')"
           arch="$(uname -m)"
-          asset="chordclaw-v${version}-${os}-${arch}"
+          folder="chordclaw-v${version}-${os}-${arch}"
+          archive="chordclaw-${os}-${arch}.tar.gz"
           dist="$RUNNER_TEMP/chordclaw-release"
-          mkdir -p "$dist/$asset"
-          cp target/release/chordclaw "$dist/$asset/chordclaw"
-          cp LICENSE-MIT NOTICE.md README.md "$dist/$asset/"
-          tar -C "$dist" -czf "$dist/$asset.tar.gz" "$asset"
-          shasum -a 256 "$dist/$asset.tar.gz" | tee "$dist/$asset.tar.gz.sha256"
-          echo "RELEASE_ASSET=$dist/$asset.tar.gz" >> "$GITHUB_ENV"
-          echo "RELEASE_SHA=$dist/$asset.tar.gz.sha256" >> "$GITHUB_ENV"
-          echo "RELEASE_ASSET_NAME=$asset.tar.gz" >> "$GITHUB_ENV"
+          mkdir -p "$dist/$folder"
+          cp target/release/chordclaw LICENSE-MIT NOTICE.md README.md "$dist/$folder/"
+          cd "$dist"
+          tar -czf "$archive" "$folder"
+          shasum -a 256 "$archive" | tee "$archive.sha256"
+          echo "RELEASE_ASSET=$dist/$archive" >> "$GITHUB_ENV"
 
       - name: Upload Release Assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "$RELEASE_TAG" \
-            "$RELEASE_ASSET#$RELEASE_ASSET_NAME" \
-            "$RELEASE_SHA#$RELEASE_ASSET_NAME.sha256" \
-            --clobber
+          gh release upload "$RELEASE_TAG" "$RELEASE_ASSET" "$RELEASE_ASSET.sha256" --clobber
