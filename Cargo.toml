@@ -15,13 +15,13 @@ homepage = "https://github.com/nnnickg/chordclaw"
 
 [workspace.dependencies]
 chordclaw-core = { path = "crates/chordclaw-core", version = "1.5.2" }
-serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.145"
-clap = { version = "4.6.1", default-features = false, features = ["std", "help", "usage", "error-context"] }
-clap_complete = "4.6.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+clap = { version = "4.6.10", default-features = false, features = ["std", "help", "usage", "error-context"] }
+clap_complete = "4.6.12"
 # Pinned to the exact patch: the generated JS glue must match the installed
 # wasm-bindgen-cli version, and a floating minor invites mismatch build failures.
-wasm-bindgen = "=0.2.122"
+wasm-bindgen = "=0.2.130"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
