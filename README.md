@@ -1,113 +1,125 @@
-# ChordClaw
+<p align="center">
+  <img src=".github/assets/thbb10.png" width="360" alt="">
+</p>
 
-ChordClaw is a local Rust chord engine for guitar, extended-range guitar, and
-ukulele. It identifies chords from fingerings and generates voicings from
-interval math instead of a chord-shape database.
+<h1 align="center">ChordClaw</h1>
+
+<p align="center">
+  <strong>What chord am I playing?</strong><br>
+  Give ChordClaw a fingering to name the chord, or a chord name to find ways to play it.<br>
+  Runs locally on the command line for guitar and ukulele.
+</p>
+
+<p align="center">
+  <a href="https://github.com/nnnickg/ChordClaw/releases/download/v1.5.1/chordclaw-v1.5.1-darwin-arm64.tar.gz"><img src=".github/assets/download-macos.svg" width="206" alt="Download for macOS · Apple Silicon · v1.5.1"></a>
+  &nbsp;
+  <a href="https://github.com/nnnickg/ChordClaw/releases/download/v1.5.1/chordclaw-v1.5.1-linux-x86_64.tar.gz"><img src=".github/assets/download-linux.svg" width="206" alt="Download for Linux · x86_64 · v1.5.1"></a>
+</p>
+
+<p align="center">
+  <code>022000</code> → <strong>Em</strong> &nbsp; · &nbsp;
+  <code>2010</code> → <strong>F</strong> &nbsp; · &nbsp;
+  <a href="https://github.com/nnnickg/ChordClaw/releases/latest">Latest release and checksums</a>
+</p>
+
+## Getting started
+
+Download the archive for your system, extract it and open a terminal in the
+extracted folder. Try an open E minor chord on guitar.
+
+```console
+$ ./chordclaw identify 022000
+Input: 022000
+Notes: E B E G B E
+Primary: Em
+```
+
+Enter one fret per string, from low E to high E on standard guitar or
+G to A on ukulele. Use `0` for an open string and `x` for a muted string.
+Separate frets with dashes for double digits, as in `10-x-11-9-8-x`.
+
+Move the `chordclaw` binary into a directory on your `PATH` to run it from anywhere.
+
+## Find a chord or a fingering
+
+| What you want | Command |
+| --- | --- |
+| Name a ukulele chord | `chordclaw identify 2010` |
+| Draw a guitar fingering | `chordclaw identify --diagram x32010` |
+| Find three ways to play Em | `chordclaw voicings --limit 3 Em` |
+| Find C shapes on frets 12–15 | `chordclaw voicings --min-fret 12 --max-fret 15 C` |
+| Find ukulele voicings for Am | `chordclaw voicings --instrument ukulele Am` |
+| See the notes and intervals | `chordclaw analyze 'C7#9#11'` |
+
+ChordClaw calculates voicings from intervals and tuning. Several chord names
+can fit the same notes. Use `--explain` to see how ChordClaw ranks them.
+
+<details>
+<summary>Instruments and alternate tunings</summary>
+
+`identify` counts strings to infer the instrument unless you supply
+`--instrument` or `--tuning`. `voicings` defaults to six-string guitar.
+
+| Strings | Instrument | Standard tuning |
+| --- | --- | --- |
+| 4 | `ukulele` | `GCEA` (high G) |
+| 6 | `guitar` | `EADGBE` |
+| 7 | `guitar7` | `BEADGBE` |
+| 8 | `guitar8` | `F#BEADGBE` |
 
 ```sh
-chordclaw --version
-chordclaw identify 022000
 chordclaw identify --instrument guitar7 0000000
-chordclaw identify --instrument ukulele 2010
-chordclaw voicings Em
-```
-
-## Status
-
-Version 1.5.1. The engine separates chord theory from CLI formatting, uses
-deterministic ranking, and treats chord names as analyses over pitch-class sets
-rather than as chart entries.
-
-Distribution is through local builds and GitHub release artifacts; workspace
-crates are not published to crates.io.
-
-## Quick Start
-
-```sh
-cargo build --release -p chordclaw-cli
-./target/release/chordclaw identify 022000
-./target/release/chordclaw voicings C6/9
-```
-
-Install on your PATH:
-
-```sh
-cargo install --path crates/chordclaw-cli
-chordclaw --help
-```
-
-## CLI
-
-```sh
-# Identify a low-to-high guitar fingering.
-chordclaw identify 022000
-chordclaw identify 10-x-11-9-8-x
 chordclaw identify --tuning DADGAD 000000
-chordclaw identify --instrument guitar7 0000000
-chordclaw identify --tuning F#BEADGBE 00000000
+chordclaw identify --tuning 'F#BEADGBE' 00000000
+chordclaw voicings --tuning D,A,D,G,A,D Dsus4
+chordclaw voicings --tuning G3,C4,E4,A4 Am
+```
 
-# Identify standard high-G ukulele string-order fingerings.
-chordclaw identify 2010
-chordclaw identify --instrument ukulele 2010
-chordclaw identify --tuning GCEA 0003
-chordclaw identify --instrument ukulele --tuning G3,C4,E4,A4 0000
+Write tuning notes together or separate them with commas. If you specify
+octaves, include one for every string. Transposing high-G `GCEA` preserves
+its re-entrant string order, except that baritone `DGBE` defaults to low D.
+Use explicit octaves for low-G ukulele, high-D baritone or custom tunings.
 
-# Emit structured output.
+</details>
+
+<details>
+<summary>Search limits, diagrams and JSON</summary>
+
+```sh
 chordclaw identify --json x12010
 chordclaw identify --explain x12010
-chordclaw identify --diagram x32010
-
-# Generate guitar voicings from a chord symbol.
-chordclaw voicings Em
-chordclaw voicings --tuning D,A,D,G,A,D Dsus4
-chordclaw voicings --max-fret 15 --limit 25 C13b9
-chordclaw voicings --explain --limit 5 C13b9
 chordclaw voicings --diagram --limit 3 C
-chordclaw voicings --min-fret 12 C
-chordclaw voicings --min-fret 12 --max-fret 15 C
-chordclaw voicings --all C
-chordclaw voicings Calt
-
-# Generate ukulele voicings.
-chordclaw voicings --instrument ukulele C
-chordclaw voicings --tuning GCEA Am
-
-# Show parsed interval content for a chord symbol.
-chordclaw analyze C7#9#11
+chordclaw voicings --explain --max-fret 15 --limit 5 C13b9
+chordclaw voicings --all --max-span 3 C
 ```
 
-`identify` infers its default instrument from fingering width when neither
-`--instrument` nor `--tuning` is passed: 4 strings is ukulele, 6 is guitar, 7 is
-guitar7, and 8 is guitar8. `voicings` defaults to six-string guitar.
-`--instrument` accepts `guitar`, `guitar7`, `guitar8`, or `ukulele`. `--tuning`
-accepts four-, six-, seven-, or eight-string note names either compact (`GCEA`,
-`DADGAD`, `BEADGBE`, `F#BEADGBE`, `EbAbDbGbBbEb`) or separated (`G,C,E,A`,
-`D,A,D,G,A,D`). Tuning
-notes may include octaves (`G3,C4,E4,A4`, `E2,A2,D3,G3,B3,E4`); when any
-octave is present, every tuning note must have one. Standard ukulele uses
-high-G re-entrant `GCEA`, and direct transpositions of that four-string interval
-pattern infer the same re-entrant contour, except baritone `DGBE` defaults to a
-linear low-D contour. Use explicit octaves for low-G ukulele, high-D baritone,
-or custom re-entrant tunings.
-`--min-fret`, `--max-fret`, and `--max-span` are intentionally capped at 30.
-`--min-fret` values above 0 exclude open strings. When `--min-fret` is 12 or
-higher and `--max-fret` is omitted, the CLI scans through fret 30. `alt` means
-the concrete altered dominant set `1 3 b7 b9 #9 b13`. `--all` is capped at
-25,000 generated voicings; `--limit` is capped at 1,000 curated voicings.
-Narrow broad searches with fret and span flags.
-`--explain` prints ranked identify candidates or voicing score components.
-`--diagram` prints ASCII string diagrams and is text-output only.
+- `--min-fret`, `--max-fret` and `--max-span` accept values from 0 to 30.
+  A positive minimum excludes open strings. A minimum of 12 or higher searches
+  through fret 30 unless you set a maximum.
+- `--limit` returns up to 1,000 curated voicings. `--all` allows up to 25,000
+  generated voicings. Narrow the fret range or span for larger searches.
+- `--explain` shows ranked chord candidates or voicing score components.
+  `--diagram` draws ASCII diagrams in text mode. Use `--json` for scripts.
+- `alt` uses the intervals `1 3 b7 b9 #9 b13`.
 
-Identification uses a static generated grammar of common tertian, suspended,
-added-tone, altered-dominant, diminished, half-diminished, slash, and inferred
-omission analyses. It is intentionally not an unbounded symbolic theorem prover
-for arbitrary exotic chord naming systems.
+</details>
 
-Engine invariants are documented in [docs/engine.md](docs/engine.md).
+## Building from source
 
-## Development
+From the repository root, install the CLI with Cargo or build a standalone
+binary in `target/release/`. The workspace crates are unpublished on crates.io.
 
 ```sh
+cargo install --locked --path crates/chordclaw-cli
+```
+
+<details>
+<summary>Local build and development checks</summary>
+
+```sh
+cargo build --release --locked -p chordclaw-cli
+./target/release/chordclaw identify 022000
+
 cargo fmt --all --check
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -116,6 +128,11 @@ cargo bench -p chordclaw-core --bench perf --locked
 cargo deny check
 ```
 
+</details>
+
+See the [engine notes](docs/engine.md) for the chord grammar, ranking rules
+and voicing search.
+
 ## License
 
-Licensed under the MIT license.
+[MIT](LICENSE-MIT) · [Notice](NOTICE.md)
