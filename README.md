@@ -6,8 +6,8 @@
 
 <p align="center">
   <strong>What chord am I playing?</strong><br>
-  Give ChordClaw a fingering to name the chord, or a chord name to find ways to play it.<br>
-  Runs locally on the command line for guitar and ukulele.
+  ChordClaw is a command-line chord finder for guitar and ukulele on macOS and Linux.<br>
+  Enter fret positions to identify a chord, or a chord name to see voicings and diagrams.
 </p>
 
 <p align="center">
