@@ -11,9 +11,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nnnickg/ChordClaw/releases/download/v1.5.1/chordclaw-v1.5.1-darwin-arm64.tar.gz"><img src=".github/assets/download-macos.svg" width="206" alt="Download for macOS · Apple Silicon · v1.5.1"></a>
+  <a href="https://github.com/nnnickg/ChordClaw/releases/download/v1.5.2/chordclaw-v1.5.2-darwin-arm64.tar.gz"><img src=".github/assets/download-macos.svg" width="206" alt="Download for macOS · Apple Silicon · v1.5.2"></a>
   &nbsp;
-  <a href="https://github.com/nnnickg/ChordClaw/releases/download/v1.5.1/chordclaw-v1.5.1-linux-x86_64.tar.gz"><img src=".github/assets/download-linux.svg" width="206" alt="Download for Linux · x86_64 · v1.5.1"></a>
+  <a href="https://github.com/nnnickg/ChordClaw/releases/download/v1.5.2/chordclaw-v1.5.2-linux-x86_64.tar.gz"><img src=".github/assets/download-linux.svg" width="206" alt="Download for Linux · x86_64 · v1.5.2"></a>
 </p>
 
 <p align="center">
