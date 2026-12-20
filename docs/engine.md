@@ -99,6 +99,9 @@ every penalized tone mandatory.
 
 The native and Node.js WASM benchmarks report median time per call over five
 warmed batches. The limits allow four times the measured local release baseline
-for variation between machines. Native cold identification has a separate
+for variation between machines. On Linux x64, WASM uses twice the runner
+baseline instead. Identification uses the measured GitHub Actions time and
+voicings use the observed native slowdown of roughly 3× as an estimate.
+Native cold identification has a separate
 first-call limit. The WASM benchmark includes the JSON binding and replays each
 returned query before timing it. See the [development checks](../README.md#building-from-source).
