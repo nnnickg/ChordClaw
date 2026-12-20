@@ -145,7 +145,9 @@ impl ChordSpec {
             return "5".to_owned();
         }
         if self.alt {
-            return "alt".to_owned();
+            let mut out = "alt".to_owned();
+            self.append_omissions(&mut out);
+            return out;
         }
 
         let mut out = String::new();
@@ -237,12 +239,15 @@ impl ChordSpec {
             }
         }
 
+        self.append_omissions(&mut out);
+        out
+    }
+
+    fn append_omissions(&self, out: &mut String) {
         for omission in &self.omissions {
             out.push_str("no");
             out.push_str(&omission.to_string());
         }
-
-        out
     }
 }
 

@@ -29,7 +29,7 @@ impl PitchClass {
     }
 
     pub const fn transpose(self, semitones: i16) -> Self {
-        Self::new(self.0 as i16 + semitones)
+        Self::new(self.0 as i16 + semitones % 12)
     }
 }
 
@@ -740,7 +740,15 @@ fn parse_compact_tuning(
         rest = after_octave;
     }
 
-    validate_string_count(count, expected, "tuning notes")?;
+    validate_string_count(count, expected, "tuning notes").map_err(|error| {
+        if input.as_bytes().windows(2).any(|pair| pair[1] == b'b' && NoteLetter::from_ascii(char::from(pair[0])).is_some()) {
+            ChordClawError::new(format!(
+                "{error}. Lowercase b after a note means flat. Use uppercase B or separate notes with commas (E,A,D,G,B,E)"
+            ))
+        } else {
+            error
+        }
+    })?;
     validate_tuning_octaves(count, octave_count)?;
     Ok(ParsedTuning {
         notes,
@@ -902,30 +910,34 @@ impl Fingering {
     }
 
     pub fn compact(&self) -> String {
-        let has_double_digits = self.frets().iter().flatten().any(|fret| *fret > 9);
-        if has_double_digits {
-            self.dashed()
-        } else {
-            self.frets()
-                .iter()
-                .map(|fret| match fret {
-                    Some(value) => value.to_string(),
-                    None => "x".to_owned(),
-                })
-                .collect::<Vec<_>>()
-                .join("")
-        }
+        self.render(self.frets().iter().flatten().any(|fret| *fret > 9))
     }
 
     pub fn dashed(&self) -> String {
-        self.frets()
-            .iter()
-            .map(|fret| match fret {
-                Some(value) => value.to_string(),
-                None => "x".to_owned(),
-            })
-            .collect::<Vec<_>>()
-            .join("-")
+        self.render(true)
+    }
+
+    fn render(&self, dashed: bool) -> String {
+        let mut out = String::with_capacity(if dashed {
+            self.string_count * 3
+        } else {
+            self.string_count
+        });
+        for (index, &fret) in self.frets().iter().enumerate() {
+            if dashed && index > 0 {
+                out.push('-');
+            }
+            match fret {
+                None => out.push('x'),
+                Some(value) => {
+                    if value >= 10 {
+                        out.push(char::from(b'0' + value / 10));
+                    }
+                    out.push(char::from(b'0' + value % 10));
+                }
+            }
+        }
+        out
     }
 }
 

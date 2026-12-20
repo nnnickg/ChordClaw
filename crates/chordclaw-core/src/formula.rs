@@ -388,8 +388,7 @@ pub(crate) fn has_alt_modifiers(spec: &ChordSpec) -> bool {
         && (spec.extension.is_some()
             || spec.sixth
             || !spec.adds.is_empty()
-            || !spec.alterations.is_empty()
-            || !spec.omissions.is_empty())
+            || !spec.alterations.is_empty())
 }
 
 pub(crate) fn has_omitted_alteration(spec: &ChordSpec) -> bool {

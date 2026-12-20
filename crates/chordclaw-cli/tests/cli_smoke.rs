@@ -616,3 +616,40 @@ fn voicings_min_fret_filters_low_and_open_frets() {
         assert!(played.iter().all(|fret| *fret >= 12), "{shape}");
     }
 }
+
+#[test]
+fn diagrams_align_accidentals_and_include_muted_strings() {
+    for args in [
+        vec!["identify", "--diagram", "--tuning", "F#BEADGBE", "xxxxxxxx"],
+        vec![
+            "voicings",
+            "--diagram",
+            "--tuning",
+            "F#BEADGBE",
+            "--limit",
+            "1",
+            "C",
+        ],
+    ] {
+        let output = chordclaw().args(&args).output().unwrap();
+        assert_success(&output);
+        let text = String::from_utf8_lossy(&output.stdout);
+        let rows: Vec<_> = text.lines().filter(|line| line.contains("|--")).collect();
+        assert_eq!(rows.len(), 8);
+        assert!(rows.iter().all(|row| row.find('|') == Some(3)));
+        if args[0] == "identify" {
+            assert!(text.contains("Primary: Muted"));
+            assert!(rows.iter().all(|row| row.ends_with("-- x--")));
+        }
+    }
+}
+
+#[test]
+fn compact_tuning_explains_lowercase_flat_ambiguity() {
+    let output = chordclaw()
+        .args(["identify", "--tuning", "eadgbe", "022000"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("uppercase B"));
+}

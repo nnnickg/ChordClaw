@@ -2,7 +2,7 @@ use serde::Serialize;
 
 use crate::formula::ChordFormula;
 use crate::identify::{
-    InferredOmission, can_infer_omission, can_omit, inferred_omission_degrees, prefer_flat_pitch,
+    InferredOmission, can_infer_omission, inferred_omission_degrees, prefer_flat_pitch,
 };
 use crate::inline_vec::InlineVec;
 use crate::notes::{
@@ -128,19 +128,14 @@ pub fn voicings_with_tuning(
     }
     let suffix_sets = suffix_pitch_sets(&per_string, &tuning);
     let suffix_frets = suffix_fret_stats(&per_string, tuning.string_count());
-    let suffix_required_bass_min =
-        suffix_required_bass_min_pitches(&per_string, &tuning, bass_rule.required());
-    if bass_rule.required().is_some() && suffix_required_bass_min[0].is_none() {
+    let suffix_bass_min = suffix_bass_min_pitches(
+        &per_string,
+        &tuning,
+        bass_rule.required().or(bass_rule.preferred()),
+    );
+    if bass_rule.required().is_some() && suffix_bass_min[0].is_none() {
         return Ok(Vec::new());
     }
-
-    let mut non_omissible_pitches = target;
-    for tone in formula.tones() {
-        if can_infer_omission(tone, &formula) {
-            non_omissible_pitches.bits &= !(1u16 << tone.pitch_class);
-        }
-    }
-    let omissible_missing_sets = OmissibleMissingSets::new(&formula);
 
     let mut frets = [None; MAX_STRING_COUNT];
     let search = VoicingSearch {
@@ -148,11 +143,10 @@ pub fn voicings_with_tuning(
         suffix_sets: &suffix_sets,
         suffix_min_non_open: &suffix_frets.min_non_open,
         suffix_has_open: &suffix_frets.has_open,
-        suffix_required_bass_min: &suffix_required_bass_min,
+        suffix_bass_min: &suffix_bass_min,
         target,
         formula_target,
-        non_omissible_pitches,
-        omissible_missing_sets,
+        omissions: OmissionRules::new(&formula, target),
         bass_rule,
         bass_spelling: chord.bass,
         formula: &formula,
@@ -338,32 +332,55 @@ fn required_pitch_set(chord: &ChordSymbol, formula: &ChordFormula) -> PitchSet {
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-struct OmissibleMissingSets {
+struct OmissionRules {
     bits: [u64; 64],
+    required: PitchSet,
+    penalized: PitchSet,
+    min_penalty: u32,
 }
 
-impl OmissibleMissingSets {
-    fn new(formula: &ChordFormula) -> Self {
-        let mut out = Self { bits: [0; 64] };
-        let formula_set = formula.pitch_set();
-        let mut pitches = [PitchClass(0); 12];
-        let mut pitch_count = 0usize;
-        for pitch in formula_set.iter() {
-            pitches[pitch_count] = pitch;
-            pitch_count += 1;
+impl OmissionRules {
+    fn new(formula: &ChordFormula, target: PitchSet) -> Self {
+        let mut optional = PitchSet::empty();
+        for tone in formula.tones() {
+            if can_infer_omission(tone, formula) {
+                optional.insert(PitchClass(tone.pitch_class));
+            }
         }
-        for mask in 0..(1usize << pitch_count) {
-            let mut missing = PitchSet::empty();
-            for (idx, pitch) in pitches.iter().copied().take(pitch_count).enumerate() {
-                if mask & (1usize << idx) != 0 {
-                    missing.insert(pitch);
+        let mut rules = Self {
+            bits: [0; 64],
+            required: target.difference(optional),
+            penalized: PitchSet::empty(),
+            min_penalty: u32::MAX,
+        };
+        // Enumerate subsets of just the optional tones, including the empty set.
+        let mut missing = optional;
+        loop {
+            if let Some(omissions) = inferred_omission_degrees(missing, formula) {
+                rules.insert(missing);
+                if missing.len() == 1 {
+                    let cost = crate::scoring::voicing_omission_cost(&omissions, formula);
+                    if cost > 0 {
+                        rules.penalized = rules.penalized.union(missing);
+                        rules.min_penalty = rules.min_penalty.min(cost);
+                    }
                 }
             }
-            if can_omit(missing, formula) {
-                out.insert(missing);
+            if missing.is_empty() {
+                break;
             }
+            missing.bits = (missing.bits - 1) & optional.bits;
         }
-        out
+        rules
+    }
+
+    // Omission costs apply after bonuses, so they cannot be offset later.
+    fn required_at(&self, ceiling: u32) -> PitchSet {
+        if ceiling < self.min_penalty {
+            self.required.union(self.penalized)
+        } else {
+            self.required
+        }
     }
 
     fn insert(&mut self, missing: PitchSet) {
@@ -371,7 +388,7 @@ impl OmissibleMissingSets {
         self.bits[idx / 64] |= 1u64 << (idx % 64);
     }
 
-    fn contains(self, missing: PitchSet) -> bool {
+    fn contains(&self, missing: PitchSet) -> bool {
         let idx = usize::from(missing.bits);
         self.bits[idx / 64] & (1u64 << (idx % 64)) != 0
     }
@@ -382,11 +399,10 @@ struct VoicingSearch<'a> {
     suffix_sets: &'a [PitchSet; MAX_STRING_COUNT + 1],
     suffix_min_non_open: &'a [Option<u8>; MAX_STRING_COUNT + 1],
     suffix_has_open: &'a [bool; MAX_STRING_COUNT + 1],
-    suffix_required_bass_min: &'a [Option<i16>; MAX_STRING_COUNT + 1],
+    suffix_bass_min: &'a [Option<i16>; MAX_STRING_COUNT + 1],
     target: PitchSet,
     formula_target: PitchSet,
-    non_omissible_pitches: PitchSet,
-    omissible_missing_sets: OmissibleMissingSets,
+    omissions: OmissionRules,
     bass_rule: BassRule,
     bass_spelling: Option<NoteName>,
     formula: &'a ChordFormula,
@@ -414,14 +430,27 @@ fn enumerate_voicings(
         return;
     }
 
+    // Skip out-of-span choices before copying and updating the partial state.
+    let min = state
+        .max_non_open
+        .unwrap_or(0)
+        .saturating_sub(search.options.max_span);
+    let max = state.min_non_open.unwrap_or(MAX_STANDARD_FRET) + search.options.max_span;
+    let required = search.omissions.required_at(out.score_ceiling());
     let choices = &search.per_string[string_idx];
     for choice in choices {
         if out.should_stop() {
             return;
         }
+        if let Some(fret) = *choice
+            && fret != 0
+            && (fret < min || fret > max)
+        {
+            continue;
+        }
         frets[string_idx] = *choice;
         let next_state = state.advance(search, string_idx, *choice);
-        if !partial_voicing_can_complete(search, string_idx + 1, &next_state) {
+        if !partial_voicing_can_complete(search, string_idx + 1, &next_state, required) {
             continue;
         }
         if partial_voicing_score_floor(search, string_idx + 1, &next_state) > out.score_ceiling() {
@@ -623,13 +652,13 @@ fn suffix_fret_stats(per_string: &PerStringChoices, string_count: usize) -> Suff
     }
 }
 
-fn suffix_required_bass_min_pitches(
+fn suffix_bass_min_pitches(
     per_string: &PerStringChoices,
     tuning: &GuitarTuning,
-    required_bass: Option<PitchClass>,
+    bass: Option<PitchClass>,
 ) -> [Option<i16>; MAX_STRING_COUNT + 1] {
     let mut suffix = [None::<i16>; MAX_STRING_COUNT + 1];
-    let Some(required_bass) = required_bass else {
+    let Some(bass) = bass else {
         return suffix;
     };
 
@@ -639,7 +668,7 @@ fn suffix_required_bass_min_pitches(
             let Some(fret) = fret else {
                 continue;
             };
-            if tuning.pitch_at(string, *fret) != required_bass {
+            if tuning.pitch_at(string, *fret) != bass {
                 continue;
             }
             let absolute_pitch = tuning.absolute_pitch(string, *fret);
@@ -751,13 +780,6 @@ impl PartialVoicingState {
         self
     }
 
-    fn span_valid(self, max_span: u8) -> bool {
-        match (self.min_non_open, self.max_non_open) {
-            (Some(min), Some(max)) => max.saturating_sub(min) <= max_span,
-            _ => true,
-        }
-    }
-
     fn fret_profile(self) -> FretProfile {
         FretProfile {
             non_open: self.non_open,
@@ -779,35 +801,31 @@ fn partial_voicing_can_complete(
     search: &VoicingSearch<'_>,
     next_string: usize,
     state: &PartialVoicingState,
+    required: PitchSet,
 ) -> bool {
-    if !state.span_valid(search.options.max_span) {
-        return false;
-    }
-
     if let (Some(required_bass), Some((lowest_pitch, lowest_pitch_class))) =
         (search.bass_rule.required(), state.lowest_pitch)
         && lowest_pitch_class != required_bass
-        && search.suffix_required_bass_min[next_string]
-            .is_none_or(|bass_pitch| bass_pitch >= lowest_pitch)
+        && search.suffix_bass_min[next_string].is_none_or(|bass_pitch| bass_pitch >= lowest_pitch)
     {
         return false;
     }
 
     let current = state.pitch_set;
     let remaining_strings = search.string_count() - next_string;
-    let non_omissible_not_played_bits = search.non_omissible_pitches.bits & !current.bits;
+    let non_omissible_not_played_bits = required.bits & !current.bits;
     if non_omissible_not_played_bits.count_ones() as usize > remaining_strings {
         return false;
     }
 
     let available = current.union(search.suffix_sets[next_string]);
     let missing_required_bits = search.target.bits & !available.bits;
-    if (missing_required_bits & !search.formula_target.bits) != 0 {
+    if (missing_required_bits & required.bits) != 0 {
         return false;
     }
 
     let missing_formula = search.formula_target.difference(available);
-    search.omissible_missing_sets.contains(missing_formula)
+    search.omissions.contains(missing_formula)
 }
 
 fn partial_voicing_score_floor(
@@ -815,8 +833,15 @@ fn partial_voicing_score_floor(
     next_string: usize,
     state: &PartialVoicingState,
 ) -> u32 {
-    let ceiling = partial_base_score_floor(search, next_string, state);
-    ceiling.saturating_sub(max_possible_bonus(search, next_string, state))
+    let mut floor = partial_base_score_floor(search, next_string, state);
+    if let (Some(preferred), Some((lowest, actual))) =
+        (search.bass_rule.preferred(), state.lowest_pitch)
+        && preferred != actual
+        && search.suffix_bass_min[next_string].is_none_or(|pitch| pitch >= lowest)
+    {
+        floor += crate::scoring::BASS_MISMATCH_COST;
+    }
+    floor.saturating_sub(max_possible_bonus(search, next_string, state))
 }
 
 fn partial_base_score_floor(
@@ -1169,11 +1194,11 @@ fn build_voicing_candidate(
         return None;
     }
 
-    if let Some(span) = profile.fret_span()
-        && span > search.options.max_span
-    {
-        return None;
-    }
+    debug_assert!(
+        profile
+            .fret_span()
+            .is_none_or(|span| span <= search.options.max_span)
+    );
 
     let current = state.pitch_set;
     let actual_bass = state.lowest_pitch.map(|(_, pitch)| pitch);

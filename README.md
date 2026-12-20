@@ -76,8 +76,10 @@ chordclaw voicings --tuning G3,C4,E4,A4 Am
 ```
 
 Write tuning notes together or separate them with commas. If you specify
-octaves, include one for every string. Transposing high-G `GCEA` preserves
-its re-entrant string order, except that baritone `DGBE` defaults to low D.
+octaves, include one for every string. Use uppercase `B` for the note B in
+compact tuning strings. Lowercase `b` after a note means flat.
+Transposing high-G `GCEA` preserves its re-entrant string order, except that
+baritone `DGBE` defaults to low D.
 Use explicit octaves for low-G ukulele, high-D baritone or custom tunings.
 
 </details>
@@ -100,7 +102,8 @@ chordclaw voicings --all --max-span 3 C
   generated voicings. Narrow the fret range or span for larger searches.
 - `--explain` shows ranked chord candidates or voicing score components.
   `--diagram` draws ASCII diagrams in text mode. Use `--json` for scripts.
-- `alt` uses the intervals `1 3 b7 b9 #9 b13`.
+- `alt` uses the intervals `1 3 b7 b9 #9 b13`. Use `no1` or `no3` to omit the
+  root or third, as in `Caltno1no3`.
 
 </details>
 
@@ -126,6 +129,14 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo llvm-cov -p chordclaw-core --lib --locked --summary-only --fail-under-lines 90
 cargo bench -p chordclaw-core --bench perf --locked
 cargo deny check
+```
+
+The WASM benchmark runs the compiled bindings in Node.js and checks query replay.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install --locked wasm-bindgen-cli --version "$(scripts/chordclaw-version.sh wasm-bindgen)"
+scripts/bench-wasm.sh
 ```
 
 </details>

@@ -126,7 +126,12 @@ pub(crate) fn voicing_score_breakdown_with_profile(
         open_chord_tone_bypass_cost(frets, tuning, formula, profile, string_count);
     let low_added_ninth_cluster_cost =
         low_added_ninth_cluster_cost(frets, tuning, formula, string_count);
-    let fingering_complexity_cost = fingering_complexity_cost(frets, string_count);
+    let fingering_complexity_cost = if profile.non_open_count <= 4 {
+        0
+    } else {
+        let fingers = minimum_finger_count(&frets[..string_count]);
+        fingers.saturating_sub(4) as u32 * 30
+    };
     let instrument_cost =
         instrument_voicing_cost(frets, tuning.instrument(), profile, string_count);
     let instrument_bonus =
@@ -797,6 +802,8 @@ fn low_open_gap_cost(frets: &[Option<u8>; MAX_STRING_COUNT], string_count: usize
     }
 }
 
+pub(crate) const BASS_MISMATCH_COST: u32 = 100;
+
 fn preferred_bass_mismatch_cost(
     frets: &[Option<u8>; MAX_STRING_COUNT],
     tuning: &GuitarTuning,
@@ -818,11 +825,11 @@ fn preferred_bass_mismatch_cost(
     if actual == Some(preferred_bass) {
         0
     } else {
-        100
+        BASS_MISMATCH_COST
     }
 }
 
-fn voicing_omission_cost(omissions: &[InferredOmission], formula: &ChordFormula) -> u32 {
+pub(crate) fn voicing_omission_cost(omissions: &[InferredOmission], formula: &ChordFormula) -> u32 {
     let upper_structure = has_upper_structure(formula);
     omissions
         .iter()
@@ -1157,159 +1164,79 @@ fn low_added_ninth_cluster_cost(
     }
 }
 
-fn fingering_complexity_cost(frets: &[Option<u8>; MAX_STRING_COUNT], string_count: usize) -> u32 {
-    let estimated = estimated_finger_count(frets, string_count);
-    if estimated <= 4 {
-        0
+fn minimum_finger_count(frets: &[Option<u8>]) -> usize {
+    // A lower note ends all higher barres. Equal frets can share a finger
+    // across higher notes, so only muted gaps need a search.
+    let mut active = 0u32;
+    let mut fingers = 0;
+    let mut remaining = 0u8;
+    let mut gap = false;
+    let mut internal_mute = false;
+    for (index, &value) in frets.iter().enumerate() {
+        let Some(fret) = value else {
+            gap = remaining != 0;
+            continue;
+        };
+        let bit = 1u32 << fret;
+        active &= (bit << 1) - 1;
+        if fret > 0 {
+            internal_mute |= gap;
+            remaining |= 1 << index;
+            if active & bit == 0 {
+                fingers += 1;
+                active |= bit;
+            }
+        }
+    }
+    if internal_mute {
+        minimum_fingers(frets, remaining, 0)
     } else {
-        u32::try_from(estimated - 4).unwrap_or(0) * 30
+        fingers
     }
 }
 
-fn estimated_finger_count(frets: &[Option<u8>; MAX_STRING_COUNT], string_count: usize) -> usize {
-    let fretted_count = frets
-        .iter()
-        .take(string_count)
-        .flatten()
-        .filter(|fret| **fret > 0)
-        .count();
-    if fretted_count <= 1 {
-        return fretted_count;
+// Assign fingers from low to high frets. A lower finger can sit under a
+// higher barre, but a barre bridging a mute needs the span to itself.
+fn minimum_fingers(frets: &[Option<u8>], remaining: u8, blocked: u8) -> usize {
+    if remaining.count_ones() <= 1 {
+        return remaining.count_ones() as usize;
     }
-
-    let mut covered = [false; MAX_STRING_COUNT];
-    let mut barre_blocked = [false; MAX_STRING_COUNT];
-    let mut barre_count = 0;
-
-    while let Some(barre) = best_barre(frets, &covered, &barre_blocked, string_count) {
-        barre_count += 1;
-        for (string, fret) in frets
-            .iter()
-            .enumerate()
-            .take(barre.end + 1)
-            .skip(barre.start)
-        {
-            if *fret == Some(barre.fret) {
-                covered[string] = true;
-            }
-        }
-        if barre.bridged_mute {
-            for blocked in barre_blocked
-                .iter_mut()
-                .take(barre.end + 1)
-                .skip(barre.start)
-            {
-                *blocked = true;
-            }
+    let mut start = 0;
+    let mut lowest = u8::MAX;
+    let mut pending = remaining;
+    while pending != 0 {
+        let index = pending.trailing_zeros() as usize;
+        pending &= pending - 1;
+        let fret = frets[index].unwrap_or_default();
+        if fret < lowest {
+            start = index;
+            lowest = fret;
         }
     }
-
-    let covered_count = covered.into_iter().filter(|value| *value).count();
-    barre_count + fretted_count.saturating_sub(covered_count)
-}
-
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-struct BarreCandidate {
-    fret: u8,
-    start: usize,
-    end: usize,
-    saving: usize,
-    bridged_mute: bool,
-}
-
-fn best_barre(
-    frets: &[Option<u8>; MAX_STRING_COUNT],
-    covered: &[bool; MAX_STRING_COUNT],
-    barre_blocked: &[bool; MAX_STRING_COUNT],
-    string_count: usize,
-) -> Option<BarreCandidate> {
-    let mut best = None;
-    let mut unique_frets = [0u8; MAX_STRING_COUNT];
-    let mut unique_count = 0;
-    for fret in frets.iter().take(string_count).flatten().copied() {
-        if fret > 0 && !unique_frets[..unique_count].contains(&fret) {
-            unique_frets[unique_count] = fret;
-            unique_count += 1;
+    let mut covered = 1u8 << start;
+    let mut best = remaining.count_ones() as usize;
+    let mut muted = 0;
+    let mut higher = false;
+    for (end, &fret) in frets.iter().enumerate().skip(start + 1) {
+        let span = (u8::MAX << start) & (u8::MAX >> (MAX_STRING_COUNT - 1 - end));
+        if blocked & span != 0 {
+            break;
         }
-    }
-    for &fret in &unique_frets[..unique_count] {
-        for start in 0..string_count {
-            if frets[start] != Some(fret) || covered[start] || barre_blocked[start] {
-                continue;
-            }
-            for end in (start + 1)..string_count {
-                if frets[end] != Some(fret) || covered[end] || barre_blocked[end] {
-                    continue;
-                }
-                let Some(range) = barre_range(frets, fret, start, end) else {
-                    continue;
-                };
-
-                let exact_count = (start..=end)
-                    .filter(|string| {
-                        frets[*string] == Some(fret) && !covered[*string] && !barre_blocked[*string]
-                    })
-                    .count();
-                if exact_count < 2 {
-                    continue;
-                }
-
-                let candidate = BarreCandidate {
-                    fret,
-                    start,
-                    end,
-                    saving: exact_count - 1,
-                    bridged_mute: range.bridged_mute,
-                };
-                if best.is_none_or(|current: BarreCandidate| {
-                    candidate
-                        .saving
-                        .cmp(&current.saving)
-                        .then((candidate.end - candidate.start).cmp(&(current.end - current.start)))
-                        .is_gt()
-                }) {
-                    best = Some(candidate);
+        match fret {
+            Some(f) if f < lowest => break,
+            Some(f) if f > lowest => higher = true,
+            None => muted += 1,
+            Some(_) => {
+                covered |= 1 << end;
+                let count = covered.count_ones();
+                if muted == 0 || (count >= 3 && higher && muted <= count) {
+                    let next_blocked = if muted == 0 { blocked } else { blocked | span };
+                    best = best.min(1 + minimum_fingers(frets, remaining & !covered, next_blocked));
                 }
             }
         }
     }
-
-    best
-}
-
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-struct BarreRange {
-    bridged_mute: bool,
-}
-
-fn barre_range(
-    frets: &[Option<u8>; MAX_STRING_COUNT],
-    fret: u8,
-    start: usize,
-    end: usize,
-) -> Option<BarreRange> {
-    let mut exact_count = 0usize;
-    let mut higher_count = 0usize;
-    let mut muted_count = 0usize;
-
-    for value in frets.iter().take(end + 1).skip(start) {
-        match value {
-            Some(value) if *value == fret => exact_count += 1,
-            Some(value) if *value > fret => higher_count += 1,
-            Some(_) => return None,
-            None => muted_count += 1,
-        }
-    }
-
-    if muted_count == 0 {
-        Some(BarreRange {
-            bridged_mute: false,
-        })
-    } else if exact_count >= 3 && higher_count > 0 && muted_count <= exact_count {
-        Some(BarreRange { bridged_mute: true })
-    } else {
-        None
-    }
+    best.min(1 + minimum_fingers(frets, remaining & !(1 << start), blocked))
 }
 
 fn dense_open_bass_grip(frets: &[Option<u8>; MAX_STRING_COUNT], string_count: usize) -> bool {
@@ -1626,17 +1553,39 @@ mod tests {
     }
 
     #[test]
-    fn finger_estimate_allows_real_barres_across_muted_strings() {
+    fn finger_assignment_allows_real_barres_across_muted_strings() {
         let f_with_muted_g = frets(&[Some(1), Some(3), Some(3), None, Some(1), Some(1)]);
-        assert_eq!(estimated_finger_count(&f_with_muted_g, 6), 3);
+        assert_eq!(minimum_finger_count(&f_with_muted_g[..6]), 3);
 
         let partial_f_with_muted_g = frets(&[Some(1), Some(3), Some(1), None, Some(1), Some(1)]);
-        assert_eq!(estimated_finger_count(&partial_f_with_muted_g, 6), 2);
+        assert_eq!(minimum_finger_count(&partial_f_with_muted_g[..6]), 2);
     }
 
     #[test]
-    fn finger_estimate_does_not_treat_sparse_endpoints_as_a_barre() {
+    fn finger_assignment_does_not_treat_sparse_endpoints_as_a_barre() {
         let sparse = frets(&[Some(1), None, None, None, None, Some(1)]);
-        assert_eq!(estimated_finger_count(&sparse, 6), 2);
+        assert_eq!(minimum_finger_count(&sparse[..6]), 2);
+    }
+
+    #[test]
+    fn finger_assignment_prefers_compatible_barres_over_one_long_barre() {
+        // 1 across strings 2–6, 2 across 3–5, two single notes on 1 and 8.
+        let shape = [
+            Some(2),
+            Some(1),
+            Some(2),
+            Some(2),
+            Some(2),
+            Some(1),
+            None,
+            Some(1),
+        ];
+        assert_eq!(minimum_finger_count(&shape), 4);
+        assert_eq!(minimum_finger_count(&[Some(2), Some(0), Some(2)]), 2);
+        assert_eq!(minimum_finger_count(&[Some(2), Some(1), Some(2)]), 3);
+        assert_eq!(
+            minimum_finger_count(&[Some(1), Some(3), Some(3), Some(2), Some(1), Some(1)]),
+            3
+        );
     }
 }

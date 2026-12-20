@@ -563,19 +563,15 @@ fn print_identify(
     let stdout = io::stdout();
     let mut out = stdout.lock();
     write_stdout(writeln!(out, "Input: {}", result.fingering))?;
-    if result.notes.is_empty() {
-        write_stdout(writeln!(out, "Primary: Muted"))?;
-        return Ok(());
+    if !result.notes.is_empty() {
+        let notes = result
+            .notes
+            .iter()
+            .map(|note| note.note.to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        write_stdout(writeln!(out, "Notes: {notes}"))?;
     }
-
-    let notes = result
-        .notes
-        .iter()
-        .map(|note| note.note.to_string())
-        .collect::<Vec<_>>()
-        .join(" ");
-    write_stdout(writeln!(out, "Notes: {notes}"))?;
-
     match &result.primary {
         Some(primary) => {
             write_stdout(writeln!(out, "Primary: {}", primary.symbol))?;
@@ -594,12 +590,15 @@ fn print_identify(
                 write_stdout(writeln!(out, "Also: {aliases}"))?;
             }
         }
+        None if result.notes.is_empty() => {
+            write_stdout(writeln!(out, "Primary: Muted"))?;
+        }
         None => {
             write_stdout(writeln!(out, "Primary: Unknown"))?;
         }
     }
 
-    if explain {
+    if explain && !result.notes.is_empty() {
         print_identify_explain(&mut out, result)?;
     }
     if diagram {
@@ -818,7 +817,7 @@ fn print_identify_diagram(
 ) -> Result<(), CliError> {
     write_stdout(writeln!(out, "Diagram:"))?;
     for string in (0..tuning.string_count()).rev() {
-        write_stdout(write!(out, "{:>3}|", tuning.notes()[string]))?;
+        write_stdout(write!(out, "{:>3}|", tuning.notes()[string].to_string()))?;
         write_fret_cell(out, fingering.frets()[string])?;
         if let Some(note) = result.notes.iter().find(|note| note.string == string) {
             write_stdout(write!(out, " {}", note.note))?;
@@ -844,7 +843,7 @@ fn print_voicing_diagram(
 
     let mut status = StdoutStatus::Open;
     for string in (0..tuning.string_count()).rev() {
-        write_stdout(write!(out, "{:>3}|", tuning.notes()[string]))?;
+        write_stdout(write!(out, "{:>3}|", tuning.notes()[string].to_string()))?;
         write_fret_cell(out, result.frets[string])?;
         if let Some(note) = note_by_string[string] {
             write_stdout(write!(out, " {note}"))?;

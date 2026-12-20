@@ -1790,3 +1790,141 @@ fn chord_formulas_are_interval_invariant_across_roots() {
         }
     }
 }
+
+#[test]
+fn transpose_handles_the_full_semitone_range() {
+    for root in 0..12 {
+        for offset in i16::MIN..=i16::MAX {
+            let expected = (i32::from(root) + i32::from(offset)).rem_euclid(12);
+            assert_eq!(
+                PitchClass::new(root).transpose(offset).value(),
+                expected as u8
+            );
+        }
+    }
+}
+
+#[test]
+fn altered_dominants_preserve_split_degrees_and_omissions() {
+    for (symbol, tuning, shape) in [
+        ("C7b5#5", STANDARD_TUNING, "898998"),
+        ("C7b9#9", STANDARD_TUNING, "878889"),
+        ("C13b9#9", STANDARD_7_STRING_TUNING, "1311220"),
+    ] {
+        let generated = voicings_with_tuning(symbol, tuning, VoicingOptions::default()).unwrap();
+        assert!(
+            generated
+                .iter()
+                .any(|v| v.compact == shape && v.omissions.is_empty())
+        );
+        assert_eq!(
+            identify_with_tuning(shape, tuning)
+                .unwrap()
+                .primary
+                .unwrap()
+                .symbol,
+            symbol
+        );
+    }
+    let (symbol, formula) = analyze_symbol("Ealtno1no3/C").unwrap();
+    assert_eq!(symbol.name(), "Ealtno1no3/C");
+    assert_eq!(
+        formula.tones().iter().map(|t| t.degree).collect::<Vec<_>>(),
+        [7, 9, 9, 13]
+    );
+    assert!(analyze_symbol("Caltno5").is_err());
+}
+
+#[test]
+fn every_identified_symbol_parses_and_covers_the_played_pitches() {
+    // Octave-spaced strings let the first fret select the bass independently
+    // of the other pitch classes. Swap the first two for re-entrant tuning.
+    for (tuning, bass_index) in [
+        (Tuning::parse("CCCCCCCC").unwrap(), 0),
+        (Tuning::parse("C1,C0,C2,C3,C4,C5,C6,C7").unwrap(), 1),
+    ] {
+        for bass in 0..12 {
+            for mask in 1u16..(1 << 11) {
+                if mask.count_ones() > 7 {
+                    continue;
+                }
+                let mut frets = [None; MAX_STRING_COUNT];
+                frets[0] = Some(bass);
+                let mut index = 1;
+                for offset in 1..12 {
+                    if mask & (1 << (offset - 1)) != 0 {
+                        frets[index] = Some((bass + offset) % 12);
+                        index += 1;
+                    }
+                }
+                frets.swap(0, bass_index);
+                let shape = Fingering {
+                    frets,
+                    string_count: MAX_STRING_COUNT,
+                };
+                let result = identify_fingering_with_tuning(&shape, tuning).unwrap();
+                for analysis in result.primary.iter().chain(&result.aliases) {
+                    let (symbol, formula) = analyze_symbol(&analysis.symbol)
+                        .unwrap_or_else(|error| panic!("{}: {error}", analysis.symbol));
+                    let mut pitches = formula.pitch_set();
+                    if let Some(note) = symbol.bass() {
+                        assert_eq!(note.pitch_class().value(), bass);
+                        pitches.insert(note.pitch_class());
+                    }
+                    assert!(
+                        result
+                            .notes
+                            .iter()
+                            .all(|n| pitches.contains(PitchClass(n.pitch_class))),
+                        "{}",
+                        analysis.symbol
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn curated_search_matches_exhaustive_ranking_across_instruments() {
+    for (tuning, symbol) in [
+        ("GCEA", "Csus4"),
+        ("G3,C4,E4,A4", "C/G"),
+        ("DGBE", "Am7"),
+        ("CGCGCE", "C7b9#9"),
+        ("DADGAD", "D/F#"),
+        ("EADGBE", "Caltno1"),
+        ("BEADGBE", "C13b9#9"),
+        ("F#BEADGBE", "Cmaj13#11"),
+        ("E4,A3,D4,G2,B3,E2", "G7"),
+    ] {
+        let tuning = Tuning::parse(tuning).unwrap();
+        for (min_fret, max_fret, max_span) in [(0, 4, 2), (5, 10, 4)] {
+            let options = VoicingOptions {
+                min_fret,
+                max_fret,
+                max_span,
+                mode: VoicingMode::All,
+            };
+            let all = voicings_with_tuning(symbol, tuning, options).unwrap();
+            for limit in [1, 3, 15] {
+                let expected =
+                    rank_diverse_voicing_candidates(candidates_from_voicings(&all), limit);
+                let curated = voicings_with_tuning(
+                    symbol,
+                    tuning,
+                    VoicingOptions {
+                        mode: VoicingMode::Curated { limit },
+                        ..options
+                    },
+                )
+                .unwrap();
+                assert_eq!(
+                    candidates_from_voicings(&curated),
+                    expected,
+                    "{symbol} {tuning} {options:?} {limit}"
+                );
+            }
+        }
+    }
+}

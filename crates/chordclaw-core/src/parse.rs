@@ -508,8 +508,7 @@ pub(crate) fn validate_descriptor(spec: &ChordSpec) -> Result<(), ChordClawError
             || spec.extension.is_some()
             || spec.sixth
             || !spec.adds.is_empty()
-            || !spec.alterations.is_empty()
-            || !spec.omissions.is_empty())
+            || !spec.alterations.is_empty())
     {
         return Err(ChordClawError::new(
             "invalid chord descriptor: alt is already a complete altered dominant set",

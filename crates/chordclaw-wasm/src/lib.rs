@@ -142,25 +142,11 @@ fn generate_voicings(request_json: &str) -> Result<VoicingsResponse, String> {
         ));
     }
 
-    let instrument_text = request
-        .instrument
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("guitar");
-    let instrument = Instrument::parse(instrument_text).map_err(|error| error.to_string())?;
-    let tuning = match request.tuning.as_deref().map(str::trim) {
-        Some("") | None => instrument.default_tuning(),
-        Some(tuning) => {
-            if tuning.chars().count() > MAX_TUNING_LEN {
-                return Err(format!(
-                    "Tuning is too long. Maximum is {MAX_TUNING_LEN} characters."
-                ));
-            }
-            GuitarTuning::parse_for_instrument(tuning, instrument)
-                .map_err(|error| error.to_string())?
-        }
-    };
+    let (tuning, tuning_text) = resolve_tuning(
+        request.instrument.as_deref(),
+        request.tuning.as_deref(),
+        None,
+    )?;
 
     let min_fret = request.min_fret.unwrap_or(DEFAULT_MIN_FRET);
     let max_fret = request.max_fret.unwrap_or(DEFAULT_MAX_FRET);
@@ -196,8 +182,8 @@ fn generate_voicings(request_json: &str) -> Result<VoicingsResponse, String> {
         version: env!("CARGO_PKG_VERSION"),
         query: VoicingsQuery {
             chord: chord.to_owned(),
-            instrument: instrument.to_string(),
-            tuning: tuning.to_string(),
+            instrument: tuning.instrument().to_string(),
+            tuning: tuning_text,
             min_fret,
             max_fret,
             max_span,
@@ -222,7 +208,11 @@ fn identify_chord(request_json: &str) -> Result<IdentifyResponse, String> {
         ));
     }
 
-    let (instrument, tuning) = identify_tuning(&request, fingering_text)?;
+    let (tuning, tuning_text) = resolve_tuning(
+        request.instrument.as_deref(),
+        request.tuning.as_deref(),
+        Some(fingering_text),
+    )?;
     let fingering = Fingering::parse_with_string_count(fingering_text, tuning.string_count())
         .map_err(|error| error.to_string())?;
     let result =
@@ -234,71 +224,46 @@ fn identify_chord(request_json: &str) -> Result<IdentifyResponse, String> {
         version: env!("CARGO_PKG_VERSION"),
         query: IdentifyQuery {
             fingering: fingering.compact(),
-            instrument: instrument.to_string(),
-            tuning: tuning.to_string(),
+            instrument: tuning.instrument().to_string(),
+            tuning: tuning_text,
         },
         result,
     })
 }
 
-#[cfg(feature = "identify")]
-fn identify_tuning(
-    request: &IdentifyRequest,
-    fingering_text: &str,
-) -> Result<(Instrument, GuitarTuning), String> {
-    let instrument_text = request
-        .instrument
-        .as_deref()
+fn resolve_tuning(
+    instrument: Option<&str>,
+    tuning: Option<&str>,
+    fingering: Option<&str>,
+) -> Result<(GuitarTuning, String), String> {
+    let instrument = instrument
         .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let tuning_text = request
-        .tuning
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-
-    match (instrument_text, tuning_text) {
-        (Some(instrument_text), Some(tuning_text)) => {
-            let instrument =
-                Instrument::parse(instrument_text).map_err(|error| error.to_string())?;
-            let tuning = parse_tuning_for_instrument(tuning_text, instrument)?;
-            Ok((instrument, tuning))
-        }
-        (Some(instrument_text), None) => {
-            let instrument =
-                Instrument::parse(instrument_text).map_err(|error| error.to_string())?;
-            Ok((instrument, instrument.default_tuning()))
-        }
-        (None, Some(tuning_text)) => {
-            if tuning_text.chars().count() > MAX_TUNING_LEN {
-                return Err(format!(
-                    "Tuning is too long. Maximum is {MAX_TUNING_LEN} characters."
-                ));
-            }
-            let tuning = GuitarTuning::parse(tuning_text).map_err(|error| error.to_string())?;
-            Ok((tuning.instrument(), tuning))
-        }
-        (None, None) => {
-            let string_count = Fingering::string_count_from_input(fingering_text)
-                .map_err(|error| error.to_string())?;
-            let instrument =
-                Instrument::from_string_count(string_count).map_err(|error| error.to_string())?;
-            Ok((instrument, instrument.default_tuning()))
-        }
-    }
-}
-
-#[cfg(feature = "identify")]
-fn parse_tuning_for_instrument(
-    tuning_text: &str,
-    instrument: Instrument,
-) -> Result<GuitarTuning, String> {
-    if tuning_text.chars().count() > MAX_TUNING_LEN {
+        .filter(|s| !s.is_empty())
+        .map(Instrument::parse)
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    let text = tuning.unwrap_or_default().trim();
+    if text.chars().count() > MAX_TUNING_LEN {
         return Err(format!(
             "Tuning is too long. Maximum is {MAX_TUNING_LEN} characters."
         ));
     }
-    GuitarTuning::parse_for_instrument(tuning_text, instrument).map_err(|error| error.to_string())
+    let tuning = match (instrument, text, fingering) {
+        (Some(instrument), _, _) => GuitarTuning::parse_for_instrument(text, instrument),
+        (None, "", Some(shape)) => chordclaw_core::Fingering::string_count_from_input(shape)
+            .and_then(Instrument::from_string_count)
+            .map(Instrument::default_tuning),
+        (None, _, _) => GuitarTuning::parse(text),
+    }
+    .map_err(|error| error.to_string())?;
+
+    // Display omits octaves. Preserve explicit pitches so query replay keeps the same bass.
+    let query = if text.bytes().any(|byte| byte.is_ascii_digit()) {
+        text.to_owned()
+    } else {
+        tuning.to_string()
+    };
+    Ok((tuning, query))
 }
 
 fn error_json(error: String) -> String {
@@ -397,5 +362,55 @@ mod identify_tests {
         assert_eq!(value["ok"], true);
         assert_eq!(value["engine"], "ChordClaw");
         assert_eq!(value["result"]["primary"]["symbol"], "C");
+    }
+}
+
+#[cfg(test)]
+mod replay_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn replay(run: fn(&str) -> String, request: Value) -> Value {
+        let response: Value = serde_json::from_str(&run(&request.to_string())).unwrap();
+        assert_eq!(response["ok"], true, "{response}");
+        let replay: Value = serde_json::from_str(&run(&response["query"].to_string())).unwrap();
+        assert_eq!(replay, response);
+        response
+    }
+
+    #[cfg(feature = "voicings")]
+    #[test]
+    fn voicings_infer_instrument_and_replay_custom_tunings() {
+        for (tuning, instrument) in [
+            ("GCEA", "ukulele"),
+            ("G3,C4,E4,A4", "ukulele"),
+            ("DADGAD", "guitar"),
+            ("BEADGBE", "guitar7"),
+            ("F#BEADGBE", "guitar8"),
+        ] {
+            let result = replay(
+                chordclaw_voicings,
+                json!({"chord":"C/G","tuning":tuning,"limit":2}),
+            );
+            assert_eq!(result["query"]["instrument"], instrument);
+        }
+        let mismatch = chordclaw_voicings(r#"{"chord":"C","instrument":"guitar","tuning":"GCEA"}"#);
+        assert_eq!(
+            serde_json::from_str::<Value>(&mismatch).unwrap()["ok"],
+            false
+        );
+    }
+
+    #[cfg(feature = "identify")]
+    #[test]
+    fn identify_replay_keeps_low_and_high_g_distinct() {
+        for (tuning, expected) in [("G3,C4,E4,A4", "C/G"), ("G4C4E4A4", "C"), ("GCEA", "C")] {
+            let result = replay(
+                chordclaw_identify,
+                json!({"fingering":"0003","tuning":tuning}),
+            );
+            assert_eq!(result["result"]["primary"]["symbol"], expected);
+        }
     }
 }

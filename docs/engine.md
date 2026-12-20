@@ -11,6 +11,9 @@
   ukulele, guitar, guitar7, or guitar8.
 - Tuning may be note-only (`DADGAD`, `GCEA`) or octave-explicit
   (`G3,C4,E4,A4`). If any tuning note has an octave, all tuning notes must.
+  Both WASM endpoints infer the instrument from an explicit tuning when the
+  instrument is absent. They retain explicit octave text in the returned query
+  so replaying it preserves the bass.
 - `x` means muted.
 - Compact input supports one digit per string; dashed input supports multi-digit
   frets, for example `10-x-11-9-8-x`.
@@ -27,7 +30,12 @@
   accidentals stop root parsing so `C#b5` means `C#` plus `b5`, while bare
   invalid spellings such as `C#b` are rejected.
 - Fret and non-open span range is `0..=30`.
-- `alt` is a concrete altered dominant shorthand: `1 3 b7 b9 #9 b13`.
+- `alt` means `1 3 b7 b9 #9 b13`. It accepts `no1` and `no3` omissions.
+  Adding or altering tones on top of `alt` is invalid.
+- The identification index includes dominant split fifths (`7b5#5`) and
+  split ninths (`7b9#9`, `11b9#9`, `13b9#9`). The parser accepts more combinations
+  than the index enumerates. A valid symbol can share pitches with several
+  candidates, and identification returns at most 25 analyses.
 - Default text output hides theoretical aliases; JSON keeps alias class data.
 
 ## No Shape Database
@@ -59,6 +67,15 @@ triad omissions, excessive internal or trailing mutes, sparse duplicate stacks,
 open-position shapes that fret past an already-valid open chord tone, and grips
 that require more than four fingers after barre candidates are accounted for.
 
+When more than four strings are fretted, the scorer finds the minimum finger
+count under its barre rules. An open string or lower fret blocks a barre.
+A higher note can sit above a lower barre. To bridge muted strings, a barre
+must cover at least three matching frets and one higher fret, with no more
+mutes than matching frets. The scorer tries alternative assignments in fret
+order because a barre bridging a mute prevents another barre inside its span.
+Each extra finger costs 30 points. This estimates playability without assuming
+a specific hand size or thumb technique.
+
 The default list is curated for quality first and diversity second. Diversity
 can only choose among nearby raw scores; `--all` returns every generated voicing
 sorted by raw score.
@@ -71,3 +88,17 @@ score frontier plus the maximum diversity window, then runs the same diversity
 ranker on that reduced pool. This preserves the same result as ranking every
 generated voicing while avoiding an unbounded retained candidate list for normal
 output.
+
+The search rejects frets outside the remaining span before scoring a partial
+grip. It counts a preferred-bass penalty only once no remaining string can
+play that pitch below the current bass. Since omission penalties apply after
+bonuses, a score ceiling below the smallest positive omission penalty makes
+every penalized tone mandatory.
+
+## Performance checks
+
+The native and Node.js WASM benchmarks report median time per call over five
+warmed batches. The limits allow four times the measured local release baseline
+for variation between machines. Native cold identification has a separate
+first-call limit. The WASM benchmark includes the JSON binding and replays each
+returned query before timing it. See the [development checks](../README.md#building-from-source).

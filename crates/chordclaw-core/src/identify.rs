@@ -183,30 +183,22 @@ fn materialize_identify_result(
     played: &PlayedFingeringCore,
     candidates: AnalysisCandidateSet<'_>,
 ) -> IdentifyResult {
-    let mut built = Vec::with_capacity(candidates.len());
-    for candidate in candidates.iter() {
-        built.push(candidate.materialize());
-    }
-
-    let primary_score = built
-        .first()
-        .map(|analysis| analysis.analysis.score)
-        .unwrap_or(0);
-    let primary_spellings = built.first().map(|analysis| &analysis.spellings);
-    let primary = built.first().cloned().map(|mut analysis| {
+    let mut built = candidates.iter().map(AnalysisCandidate::materialize);
+    let first = built.next();
+    let primary_score = first.as_ref().map_or(0, |a| a.analysis.score);
+    let notes = respell_played_notes(
+        played.notes.as_slice(),
+        first.as_ref().map(|a| &a.spellings),
+    );
+    let primary = first.map(|mut analysis| {
         analysis.analysis.class = AnalysisClass::Primary;
         analysis.analysis
     });
-    let notes = respell_played_notes(played.notes.as_slice(), primary_spellings);
-    let aliases = built
-        .into_iter()
-        .skip(1)
-        .map(|mut analysis| {
-            analysis.analysis.class = classify_alias(&analysis.analysis, primary_score);
-            analysis.analysis
-        })
-        .take(MAX_IDENTIFY_ANALYSES - 1)
-        .collect();
+    let mut aliases = Vec::with_capacity(candidates.len().saturating_sub(1));
+    for mut alias in built {
+        alias.analysis.class = classify_alias(&alias.analysis, primary_score);
+        aliases.push(alias.analysis);
+    }
 
     IdentifyResult {
         fingering: fingering.compact(),
@@ -268,6 +260,25 @@ mod generated_candidate_data_tests {
     use crate::candidate_data_builder::{build_candidate_indices, build_candidate_records};
 
     #[test]
+    fn complete_chord_families_have_exact_candidates() -> Result<(), crate::ChordClawError> {
+        let names = "C Cm C5 Cdim Caug Csus2 Csus4 Cadd9 Cadd11 Cadd13 C6 Cm6 C6/9 Cm6/9
+                     C7 Cmaj7 Cm7 Cm(maj7) Cdim7 Cm7b5 C7sus4 C9 Cmaj9 Cm9 C11 Cm11 C13
+                     Cmaj13 Calt C7b5#5 C7b9#9 C11b9#9 C13b9#9 Cmaj13#11";
+        for name in names.split_whitespace() {
+            let symbol = crate::ChordSymbol::parse(name)?;
+            let suffix = symbol.spec().suffix();
+            assert!(
+                super::candidate_store()
+                    .exact_matches(symbol.formula().pitch_set())
+                    .any(|candidate| candidate.root == symbol.root()
+                        && candidate.spec.suffix() == suffix),
+                "{name}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn generated_candidate_data_matches_builder() {
         let records = build_candidate_records();
         let indices = build_candidate_indices(&records);
@@ -326,10 +337,6 @@ fn respell_played_notes(
             respelled
         })
         .collect()
-}
-
-pub(crate) fn can_omit(missing: PitchSet, formula: &ChordFormula) -> bool {
-    inferred_omission_degrees(missing, formula).is_some()
 }
 
 pub(crate) fn inferred_omission_degrees(

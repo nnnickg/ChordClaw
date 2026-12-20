@@ -217,6 +217,31 @@ fn candidate_specs() -> Vec<ChordSpec> {
                 }
             }
 
+            // Include split fifths and ninths without multiplying every alteration combination.
+            if quality == Quality::Major && *seventh == Seventh::Minor {
+                for (degree, extension) in [
+                    (5, None),
+                    (9, None),
+                    (9, Some(Extension::Eleventh)),
+                    (9, Some(Extension::Thirteenth)),
+                ] {
+                    specs.push(ChordSpec {
+                        extension,
+                        alterations: inline_alterations(&[
+                            Alteration {
+                                degree,
+                                accidental: -1,
+                            },
+                            Alteration {
+                                degree,
+                                accidental: 1,
+                            },
+                        ]),
+                        ..seventh_spec.clone()
+                    });
+                }
+            }
+
             for altered in alteration_sets(None) {
                 let mut spec = seventh_spec.clone();
                 spec.alterations = altered;
