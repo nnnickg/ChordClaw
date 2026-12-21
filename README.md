@@ -2,7 +2,7 @@
   <img src=".github/assets/thbb10.png" width="360" alt="">
 </p>
 
-<h1 align="center">ChordClaw</h1>
+<h1 align="center"><img src=".github/assets/chordclaw.png" width="40" height="40" align="middle" alt=""> ChordClaw</h1>
 
 <p align="center">
   <strong>What chord am I playing?</strong><br>
