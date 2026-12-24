@@ -117,27 +117,14 @@ cargo install --locked --path crates/chordclaw-cli
 ```
 
 <details>
-<summary>Local build and development checks</summary>
+<summary>Local build</summary>
 
 ```sh
 cargo build --release --locked -p chordclaw-cli
 ./target/release/chordclaw identify 022000
-
-cargo fmt --all --check
-cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo llvm-cov -p chordclaw-core --lib --locked --summary-only --fail-under-lines 90
-cargo bench -p chordclaw-core --bench perf --locked
-cargo deny check
 ```
 
-The WASM benchmark runs the compiled bindings in Node.js and checks query replay.
-
-```sh
-rustup target add wasm32-unknown-unknown
-cargo install --locked wasm-bindgen-cli --version "$(scripts/chordclaw-version.sh wasm-bindgen)"
-scripts/bench-wasm.sh
-```
+See [contributor checks and benchmarks](CONTRIBUTING.md).
 
 </details>
 

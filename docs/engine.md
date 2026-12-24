@@ -104,4 +104,4 @@ baseline instead. Identification uses the measured GitHub Actions time and
 voicings use the observed native slowdown of roughly 3× as an estimate.
 Native cold identification has a separate
 first-call limit. The WASM benchmark includes the JSON binding and replays each
-returned query before timing it. See the [development checks](../README.md#building-from-source).
+returned query before timing it. See the [development checks](../CONTRIBUTING.md).
