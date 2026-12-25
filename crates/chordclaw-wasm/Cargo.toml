@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "WebAssembly bindings exposing the ChordClaw voicing and identify engines to JavaScript"
+description = "WebAssembly bindings for ChordClaw chord identification and voicing search"
 publish = false
 
 [lib]

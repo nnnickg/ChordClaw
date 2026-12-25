@@ -10,8 +10,7 @@ resolver = "2"
 version = "1.6.1"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/nnnickg/chordclaw"
-homepage = "https://github.com/nnnickg/chordclaw"
+repository = "https://github.com/nnnickg/ChordClaw"
 
 [workspace.dependencies]
 chordclaw-core = { path = "crates/chordclaw-core", version = "1.6.1" }

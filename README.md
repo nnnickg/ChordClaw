@@ -5,9 +5,9 @@
 <h1 align="center"><sub><img src=".github/assets/chordclaw.png" width="35" height="35" alt=""></sub> ChordClaw</h1>
 
 <p align="center">
-  <strong>What chord am I playing?</strong><br>
-  ChordClaw is a command-line chord finder for guitar and ukulele on macOS and Linux.<br>
-  Enter fret positions to identify a chord, or a chord name to see voicings and diagrams.
+  <strong>That sounded good. What did I just play?</strong><br>
+  ChordClaw is a command-line chord finder for guitar and ukulele.<br>
+  Give it fret positions to name a chord, or a chord name to find fingerings.
 </p>
 
 <p align="center">
@@ -17,15 +17,31 @@
 </p>
 
 <p align="center">
-  <code>022000</code> → <strong>Em</strong> &nbsp; · &nbsp;
-  <code>2010</code> → <strong>F</strong> &nbsp; · &nbsp;
-  <a href="https://github.com/nnnickg/ChordClaw/releases/latest">Latest release and checksums</a>
+  <a href="https://me.nnnickg.com/chordclaw.html">Try it in your browser</a>
+  &nbsp; · &nbsp;
+  <a href="https://github.com/nnnickg/ChordClaw/releases/latest">Release notes and checksums</a>
 </p>
+
+## What's in here
+
+| What you want | Command |
+| --- | --- |
+| Name a guitar chord | `chordclaw identify 022000` → **Em** |
+| Name a ukulele chord | `chordclaw identify 2010` → **F** |
+| Draw a guitar fingering | `chordclaw identify --diagram x32010` |
+| Find three ways to play Em | `chordclaw voicings --limit 3 Em` |
+| Find C shapes on frets 12–15 | `chordclaw voicings --min-fret 12 --max-fret 15 C` |
+| Find ukulele voicings for Am | `chordclaw voicings --instrument ukulele Am` |
+| See the notes and intervals | `chordclaw analyze 'C7#9#11'` |
+
+For `2010`, ChordClaw also suggests `Csus4add13`. You can probably get away
+with calling it **F**. Use `--explain` to see how the names rank.
 
 ## Getting started
 
-Download the archive for your system, extract it and open a terminal in the
-extracted folder. Try an open E minor chord on guitar.
+Download the CLI for **macOS** (Apple Silicon) or **Linux** (x86_64).
+Extract the archive, open a terminal in the extracted folder and try an
+open E minor chord on guitar.
 
 ```console
 $ ./chordclaw identify 022000
@@ -40,19 +56,10 @@ Separate frets with dashes for double digits, as in `10-x-11-9-8-x`.
 
 Move the `chordclaw` binary into a directory on your `PATH` to run it from anywhere.
 
-## Find a chord or a fingering
+## Tunings and voicings
 
-| What you want | Command |
-| --- | --- |
-| Name a ukulele chord | `chordclaw identify 2010` |
-| Draw a guitar fingering | `chordclaw identify --diagram x32010` |
-| Find three ways to play Em | `chordclaw voicings --limit 3 Em` |
-| Find C shapes on frets 12–15 | `chordclaw voicings --min-fret 12 --max-fret 15 C` |
-| Find ukulele voicings for Am | `chordclaw voicings --instrument ukulele Am` |
-| See the notes and intervals | `chordclaw analyze 'C7#9#11'` |
-
-ChordClaw calculates voicings from intervals and tuning. Several chord names
-can fit the same notes. Use `--explain` to see how ChordClaw ranks them.
+ChordClaw calculates voicings from intervals and tuning. Try a different
+tuning or restrict the search to the frets you can actually reach.
 
 <details>
 <summary>Instruments and alternate tunings</summary>
@@ -109,28 +116,35 @@ chordclaw voicings --all --max-span 3 C
 
 ## Building from source
 
-From the repository root, install the CLI with Cargo or build a standalone
-binary in `target/release/`. The workspace crates are unpublished on crates.io.
+Install the CLI from the repository root. The workspace crates are
+unpublished on crates.io.
 
 ```sh
 cargo install --locked --path crates/chordclaw-cli
+chordclaw identify 022000
+chordclaw --help
 ```
 
 <details>
-<summary>Local build</summary>
+<summary>Development and verification</summary>
+
+Build and test locally without installing the binary.
 
 ```sh
 cargo build --release --locked -p chordclaw-cli
 ./target/release/chordclaw identify 022000
+cargo test --workspace --locked
 ```
 
-See [contributor checks and benchmarks](CONTRIBUTING.md).
+The [Rust core](crates/chordclaw-core) powers the [CLI](crates/chordclaw-cli)
+and the [WebAssembly bindings](crates/chordclaw-wasm) used by the browser demo.
+
+[Contributor checks and benchmarks](CONTRIBUTING.md) ·
+[Chord grammar, ranking and voicing search](docs/engine.md)
 
 </details>
 
-See the [engine notes](docs/engine.md) for the chord grammar, ranking rules
-and voicing search.
-
 ## License
 
-[MIT](LICENSE-MIT) · [Notice](NOTICE.md)
+[MIT](LICENSE-MIT) covers the source code. See the [notice](NOTICE.md) for
+how ChordClaw generates voicings.

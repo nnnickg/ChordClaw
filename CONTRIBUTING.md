@@ -1,9 +1,12 @@
 # Contributing
 
-Keep changes small and explain the behavioral impact. Do not include generated
-build output, local cache directories, machine-specific config, or credentials.
+Keep PRs small. Tell me what changed, why and how you tested it. If you
+skipped a check, say which one and why.
 
-Run the same checks CI should run:
+Leave build output, local caches, personal config and credentials out of
+the PR. Report vulnerabilities [privately](SECURITY.md).
+
+## Before opening a PR
 
 ```sh
 cargo fmt --all --check
