@@ -103,8 +103,9 @@ chordclaw voicings --all --max-span 3 C
 ```
 
 - `--min-fret`, `--max-fret` and `--max-span` accept values from 0 to 30.
-  A positive minimum excludes open strings. A minimum of 12 or higher searches
-  through fret 30 unless you set a maximum.
+  A positive minimum excludes open strings. With a positive minimum, the default
+  maximum rises from 12 to 30 if the minimum reaches 12 or the requested
+  span would extend past 12. An explicit maximum always wins.
 - `--limit` returns up to 1,000 curated voicings. `--all` allows up to 25,000
   generated voicings. Narrow the fret range or span for larger searches.
 - `--explain` shows ranked chord candidates or voicing score components.

@@ -68,6 +68,28 @@ impl<T: Copy, const N: usize> InlineVec<T, N> {
     }
 }
 
+impl<T: Ord + Copy, const N: usize> InlineVec<T, N> {
+    pub(crate) fn insert_sorted_unique(&mut self, value: T) -> bool {
+        if self.contains(&value) || !self.push(value) {
+            return false;
+        }
+        self.sort_unstable();
+        true
+    }
+}
+
+impl<T: Ord, const N: usize> Ord for InlineVec<T, N> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.as_slice().cmp(other.as_slice())
+    }
+}
+
+impl<T: Ord, const N: usize> PartialOrd for InlineVec<T, N> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 impl<T: Ord, const N: usize> InlineVec<T, N> {
     pub(crate) fn sort_unstable(&mut self) {
         self.as_mut_slice().sort_unstable();

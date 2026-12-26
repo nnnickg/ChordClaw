@@ -2,56 +2,14 @@
 #![allow(clippy::panic)]
 
 use std::env;
-use std::fmt;
+
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum ChordClawErrorKind {
-    Data,
-    Usage,
-    Internal,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ChordClawError {
-    kind: ChordClawErrorKind,
-    message: String,
-}
-
-impl ChordClawError {
-    pub(crate) fn new(message: impl Into<String>) -> Self {
-        Self::with_kind(ChordClawErrorKind::Data, message)
-    }
-
-    pub fn with_kind(kind: ChordClawErrorKind, message: impl Into<String>) -> Self {
-        Self {
-            kind,
-            message: message.into(),
-        }
-    }
-
-    pub const fn kind(&self) -> ChordClawErrorKind {
-        self.kind
-    }
-}
-
-impl fmt::Display for ChordClawError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for ChordClawError {}
-
-pub const GUITAR_STRING_COUNT: usize = 6;
-pub const GUITAR7_STRING_COUNT: usize = 7;
-pub const GUITAR8_STRING_COUNT: usize = 8;
-pub const UKULELE_STRING_COUNT: usize = 4;
-pub(crate) const MAX_STRING_COUNT: usize = GUITAR8_STRING_COUNT;
-pub const MAX_STANDARD_FRET: u8 = 30;
-pub(crate) const MAX_NOTE_ACCIDENTALS: u8 = 2;
+#[path = "src/shared.rs"]
+mod shared;
+use shared::*;
 
 #[path = "src/candidate_data_builder.rs"]
 mod candidate_data_builder;
@@ -79,6 +37,7 @@ use symbol::{
 fn main() -> io::Result<()> {
     for path in [
         "build.rs",
+        "src/shared.rs",
         "src/candidate_data_builder.rs",
         "src/candidate_record.rs",
         "src/formula.rs",

@@ -16,7 +16,7 @@ pub fn start() {
 }
 
 #[cfg(feature = "voicings")]
-const MAX_CHORD_LEN: usize = 32;
+const MAX_CHORD_LEN: usize = 128;
 #[cfg(feature = "identify")]
 const MAX_FINGERING_LEN: usize = 96;
 const MAX_TUNING_LEN: usize = 48;
@@ -153,8 +153,11 @@ fn generate_voicings(request_json: &str) -> Result<VoicingsResponse, String> {
     let max_span = request.max_span.unwrap_or(DEFAULT_MAX_SPAN);
     let limit = request.limit.unwrap_or(DEFAULT_DEMO_LIMIT);
 
-    if max_fret > MAX_DEMO_FRET {
+    if min_fret > MAX_DEMO_FRET || max_fret > MAX_DEMO_FRET {
         return Err(format!("Maximum fret for the demo is {MAX_DEMO_FRET}."));
+    }
+    if min_fret > max_fret {
+        return Err("minFret cannot exceed maxFret.".to_owned());
     }
     if max_span > MAX_DEMO_SPAN {
         return Err(format!(
@@ -248,14 +251,8 @@ fn resolve_tuning(
             "Tuning is too long. Maximum is {MAX_TUNING_LEN} characters."
         ));
     }
-    let tuning = match (instrument, text, fingering) {
-        (Some(instrument), _, _) => GuitarTuning::parse_for_instrument(text, instrument),
-        (None, "", Some(shape)) => chordclaw_core::Fingering::string_count_from_input(shape)
-            .and_then(Instrument::from_string_count)
-            .map(Instrument::default_tuning),
-        (None, _, _) => GuitarTuning::parse(text),
-    }
-    .map_err(|error| error.to_string())?;
+    let tuning =
+        GuitarTuning::resolve(instrument, text, fingering).map_err(|error| error.to_string())?;
 
     // Display omits octaves. Preserve explicit pitches so query replay keeps the same bass.
     let query = if text.bytes().any(|byte| byte.is_ascii_digit()) {
@@ -284,6 +281,28 @@ fn to_json<T: Serialize>(value: &T) -> String {
 mod voicings_tests {
     #![allow(clippy::expect_used)]
     use super::*;
+
+    #[test]
+    fn validates_both_fret_bounds_before_calling_core() {
+        for request in [
+            r#"{"chord":"C","minFret":25}"#,
+            r#"{"chord":"C","minFret":31,"maxFret":24}"#,
+            r#"{"chord":"C","maxFret":25}"#,
+        ] {
+            assert!(chordclaw_voicings(request).contains("Maximum fret for the demo is 24"));
+        }
+        assert!(
+            chordclaw_voicings(r#"{"chord":"C","minFret":12,"maxFret":11}"#)
+                .contains("minFret cannot exceed maxFret")
+        );
+    }
+
+    #[test]
+    fn accepts_long_parenthesized_symbols_with_a_valid_bass() {
+        let json = chordclaw_voicings(r#"{"chord":"Ebmin(maj13)(#11)(omit1)(omit5)/Gb"}"#);
+        let value: serde_json::Value = serde_json::from_str(&json).expect("valid json");
+        assert_eq!(value["ok"], true, "{json}");
+    }
 
     #[test]
     fn rejects_invalid_request_json() {

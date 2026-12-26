@@ -205,7 +205,7 @@ impl Serialize for NoteName {
     }
 }
 
-fn write_accidentals(f: &mut fmt::Formatter<'_>, accidental: i8) -> fmt::Result {
+pub(crate) fn write_accidentals(f: &mut impl fmt::Write, accidental: i8) -> fmt::Result {
     let ch = match accidental.cmp(&0) {
         Ordering::Less => 'b',
         Ordering::Equal => return Ok(()),
@@ -217,12 +217,14 @@ fn write_accidentals(f: &mut fmt::Formatter<'_>, accidental: i8) -> fmt::Result 
     Ok(())
 }
 
-fn accidental_text(accidental: i8) -> String {
-    match accidental.cmp(&0) {
-        Ordering::Less => "b".repeat(accidental.unsigned_abs() as usize),
-        Ordering::Equal => String::new(),
-        Ordering::Greater => "#".repeat(accidental.unsigned_abs() as usize),
-    }
+pub(crate) fn accidental_text(accidental: i8) -> String {
+    let mut out = String::new();
+    let _ = write_accidentals(&mut out, accidental);
+    out
+}
+
+pub(crate) fn prefer_flat_pitch(pitch: PitchClass) -> bool {
+    matches!(pitch.value(), 1 | 3 | 8 | 10)
 }
 
 const SIMPLE_SHARP_NAMES: [NoteName; 12] = [
@@ -383,70 +385,35 @@ pub type UkuleleTuning = Tuning;
 
 impl Tuning {
     pub const fn new(notes: [NoteName; GUITAR_STRING_COUNT]) -> Self {
-        let mut out = [NoteName::const_new(NoteLetter::C, 0); MAX_STRING_COUNT];
-        let mut idx = 0;
-        while idx < GUITAR_STRING_COUNT {
-            out[idx] = notes[idx];
-            idx += 1;
-        }
-        let open_pitches = ascending_open_pitches(out, GUITAR_STRING_COUNT);
-        Self {
-            instrument: Instrument::Guitar,
-            notes: out,
-            open_pitches,
-            pitch_classes: pitch_class_table(open_pitches),
-            string_count: GUITAR_STRING_COUNT,
-        }
+        Self::from_notes(notes, Instrument::Guitar)
     }
 
     pub const fn new_ukulele(notes: [NoteName; UKULELE_STRING_COUNT]) -> Self {
-        let mut out = [NoteName::const_new(NoteLetter::C, 0); MAX_STRING_COUNT];
-        let mut idx = 0;
-        while idx < UKULELE_STRING_COUNT {
-            out[idx] = notes[idx];
-            idx += 1;
-        }
-        let open_pitches = open_pitches_for(out, UKULELE_STRING_COUNT, Instrument::Ukulele);
-        Self {
-            instrument: Instrument::Ukulele,
-            notes: out,
-            open_pitches,
-            pitch_classes: pitch_class_table(open_pitches),
-            string_count: UKULELE_STRING_COUNT,
-        }
+        Self::from_notes(notes, Instrument::Ukulele)
     }
 
     pub const fn new_guitar7(notes: [NoteName; GUITAR7_STRING_COUNT]) -> Self {
-        let mut out = [NoteName::const_new(NoteLetter::C, 0); MAX_STRING_COUNT];
-        let mut idx = 0;
-        while idx < GUITAR7_STRING_COUNT {
-            out[idx] = notes[idx];
-            idx += 1;
-        }
-        let open_pitches = ascending_open_pitches(out, GUITAR7_STRING_COUNT);
-        Self {
-            instrument: Instrument::Guitar7,
-            notes: out,
-            open_pitches,
-            pitch_classes: pitch_class_table(open_pitches),
-            string_count: GUITAR7_STRING_COUNT,
-        }
+        Self::from_notes(notes, Instrument::Guitar7)
     }
 
     pub const fn new_guitar8(notes: [NoteName; GUITAR8_STRING_COUNT]) -> Self {
+        Self::from_notes(notes, Instrument::Guitar8)
+    }
+
+    const fn from_notes<const N: usize>(notes: [NoteName; N], instrument: Instrument) -> Self {
         let mut out = [NoteName::const_new(NoteLetter::C, 0); MAX_STRING_COUNT];
         let mut idx = 0;
-        while idx < GUITAR8_STRING_COUNT {
+        while idx < N {
             out[idx] = notes[idx];
             idx += 1;
         }
-        let open_pitches = ascending_open_pitches(out, GUITAR8_STRING_COUNT);
+        let open_pitches = open_pitches_for(out, N, instrument);
         Self {
-            instrument: Instrument::Guitar8,
+            instrument,
             notes: out,
             open_pitches,
             pitch_classes: pitch_class_table(open_pitches),
-            string_count: GUITAR8_STRING_COUNT,
+            string_count: N,
         }
     }
 
@@ -485,38 +452,35 @@ impl Tuning {
     }
 
     pub fn parse(input: &str) -> Result<Self, ChordClawError> {
-        let normalized = normalize_chart_glyphs(input);
-        let trimmed = normalized.trim();
-        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("standard") {
-            return Ok(STANDARD_TUNING);
-        }
-
-        let parsed = if has_tuning_separators(trimmed) {
-            parse_separated_tuning(trimmed, None)?
-        } else {
-            parse_compact_tuning(trimmed, None)?
-        };
-        Self::from_parsed(parsed, None)
+        Self::resolve(None, input, None)
     }
 
     pub fn parse_for_instrument(
         input: &str,
         instrument: Instrument,
     ) -> Result<Self, ChordClawError> {
+        Self::resolve(Some(instrument), input, None)
+    }
+
+    pub fn resolve(
+        instrument: Option<Instrument>,
+        input: &str,
+        fingering: Option<&str>,
+    ) -> Result<Self, ChordClawError> {
         let normalized = normalize_chart_glyphs(input);
         let trimmed = normalized.trim();
-        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("standard") {
-            return Ok(instrument.default_tuning());
+        if trimmed.is_empty()
+            && instrument.is_none()
+            && let Some(shape) = fingering
+        {
+            return Instrument::from_string_count(Fingering::string_count_from_input(shape)?)
+                .map(Instrument::default_tuning);
         }
-
-        let expected = instrument.string_count();
-        let parsed = if has_tuning_separators(trimmed) {
-            parse_separated_tuning(trimmed, Some(expected))?
-        } else {
-            parse_compact_tuning(trimmed, Some(expected))?
-        };
-        debug_assert_eq!(parsed.string_count, expected);
-        Self::from_parsed(parsed, Some(instrument))
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("standard") {
+            return Ok(instrument.unwrap_or(Instrument::Guitar).default_tuning());
+        }
+        let parsed = parse_tuning_notes(trimmed, instrument.map(Instrument::string_count))?;
+        Self::from_parsed(parsed, instrument)
     }
 
     pub const fn string_count(&self) -> usize {
@@ -539,8 +503,10 @@ impl Tuning {
         self.pitch_classes[string][fret as usize]
     }
 
-    pub(crate) const fn prefers_root_bass(&self) -> bool {
-        !(self.string_count > 1 && self.open_pitches[0] > self.open_pitches[1])
+    pub(crate) fn prefers_root_bass(&self) -> bool {
+        self.open_pitches[..self.string_count]
+            .windows(2)
+            .all(|pair| pair[0] <= pair[1])
     }
 }
 
@@ -676,7 +642,7 @@ struct ParsedTuning {
     string_count: usize,
 }
 
-fn parse_separated_tuning(
+fn parse_tuning_notes(
     input: &str,
     expected: Option<usize>,
 ) -> Result<ParsedTuning, ChordClawError> {
@@ -684,64 +650,39 @@ fn parse_separated_tuning(
     let mut open_pitches = [0i16; MAX_STRING_COUNT];
     let mut count = 0usize;
     let mut octave_count = 0usize;
-    for part in input
+    let separated = has_tuning_separators(input);
+    let mut parts = input
         .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';' | '/' | '-'))
-        .filter(|part| !part.is_empty())
-    {
-        if count >= MAX_STRING_COUNT {
-            count += 1;
-            continue;
-        }
-        let parsed = parse_tuning_note(part)?;
-        notes[count] = parsed.note;
-        if let Some(pitch) = parsed.open_pitch {
-            open_pitches[count] = pitch;
-            octave_count += 1;
-        }
-        count += 1;
-    }
-
-    validate_string_count(count, expected, "tuning notes")?;
-    validate_tuning_octaves(count, octave_count)?;
-    Ok(ParsedTuning {
-        notes,
-        open_pitches: if octave_count == 0 {
-            None
-        } else {
-            Some(open_pitches)
-        },
-        string_count: count,
-    })
-}
-
-fn parse_compact_tuning(
-    input: &str,
-    expected: Option<usize>,
-) -> Result<ParsedTuning, ChordClawError> {
-    let mut notes = [NoteName::const_new(NoteLetter::C, 0); MAX_STRING_COUNT];
-    let mut open_pitches = [0i16; MAX_STRING_COUNT];
-    let mut count = 0usize;
-    let mut octave_count = 0usize;
+        .filter(|part| !part.is_empty());
     let mut rest = input;
-    while !rest.is_empty() {
-        let (note, next) = parse_note_prefix(rest)?;
-        if next.len() == rest.len() {
-            return Err(ChordClawError::new(format!("invalid tuning '{input}'")));
-        }
-        let (octave, after_octave) = parse_optional_octave(next)?;
+    loop {
+        let parsed = if separated {
+            let Some(part) = parts.next() else { break };
+            parse_tuning_note(part)?
+        } else {
+            if rest.is_empty() {
+                break;
+            }
+            let (note, next) = parse_note_prefix(rest)?;
+            let (octave, next) = parse_optional_octave(next)?;
+            rest = next;
+            ParsedTuningNote {
+                note,
+                open_pitch: octave.map(|octave| absolute_note_pitch(note, octave)),
+            }
+        };
         if count < MAX_STRING_COUNT {
-            notes[count] = note;
-            if let Some(octave) = octave {
-                open_pitches[count] = absolute_note_pitch(note, octave);
+            notes[count] = parsed.note;
+            if let Some(pitch) = parsed.open_pitch {
+                open_pitches[count] = pitch;
                 octave_count += 1;
             }
         }
         count += 1;
-        rest = after_octave;
     }
 
-    validate_string_count(count, expected, "tuning notes").map_err(|error| {
-        if input.as_bytes().windows(2).any(|pair| pair[1] == b'b' && NoteLetter::from_ascii(char::from(pair[0])).is_some()) {
+    validate_count(count, expected, "tuning notes").map_err(|error| {
+        if !separated && input.as_bytes().windows(2).any(|pair| pair[1] == b'b' && NoteLetter::from_ascii(char::from(pair[0])).is_some()) {
             ChordClawError::new(format!(
                 "{error}. Lowercase b after a note means flat. Use uppercase B or separate notes with commas (E,A,D,G,B,E)"
             ))
@@ -882,7 +823,8 @@ impl Fingering {
         string_count: usize,
     ) -> Result<Self, ChordClawError> {
         validate_exact_string_count(string_count)?;
-        let trimmed = input.trim();
+        let normalized = normalize_chart_glyphs(input);
+        let trimmed = normalized.trim();
         if trimmed.contains('-') {
             parse_dashed_fingering(trimmed, string_count)
         } else {
@@ -891,7 +833,8 @@ impl Fingering {
     }
 
     pub fn string_count_from_input(input: &str) -> Result<usize, ChordClawError> {
-        let trimmed = input.trim();
+        let normalized = normalize_chart_glyphs(input);
+        let trimmed = normalized.trim();
         let count = if trimmed.contains('-') {
             trimmed.split('-').count()
         } else {
@@ -918,27 +861,52 @@ impl Fingering {
     }
 
     fn render(&self, dashed: bool) -> String {
-        let mut out = String::with_capacity(if dashed {
-            self.string_count * 3
-        } else {
-            self.string_count
-        });
-        for (index, &fret) in self.frets().iter().enumerate() {
-            if dashed && index > 0 {
-                out.push('-');
-            }
-            match fret {
-                None => out.push('x'),
-                Some(value) => {
-                    if value >= 10 {
-                        out.push(char::from(b'0' + value / 10));
-                    }
-                    out.push(char::from(b'0' + value % 10));
+        let (bytes, len) = fingering_key(self.frets(), dashed);
+        String::from_utf8_lossy(&bytes[..len]).into_owned()
+    }
+}
+
+pub(crate) fn fingering_compact_key(
+    frets: &[Option<u8>; MAX_STRING_COUNT],
+    string_count: usize,
+) -> ([u8; 32], usize) {
+    let dashed = frets
+        .iter()
+        .take(string_count)
+        .flatten()
+        .any(|fret| *fret > 9);
+
+    fingering_key(&frets[..string_count], dashed)
+}
+
+fn fingering_key(frets: &[Option<u8>], dashed: bool) -> ([u8; 32], usize) {
+    let mut out = [0; 32];
+    let mut len = 0;
+    for (idx, fret) in frets.iter().enumerate() {
+        if dashed && idx > 0 {
+            out[len] = b'-';
+            len += 1;
+        }
+        match fret {
+            Some(value) => {
+                if *value >= 10 {
+                    out[len] = b'0' + (*value / 10);
+                    len += 1;
+                    out[len] = b'0' + (*value % 10);
+                    len += 1;
+                } else {
+                    out[len] = b'0' + *value;
+                    len += 1;
                 }
             }
+            None => {
+                out[len] = b'x';
+                len += 1;
+            }
         }
-        out
     }
+
+    (out, len)
 }
 
 fn parse_compact_fingering(input: &str, string_count: usize) -> Result<Fingering, ChordClawError> {
@@ -999,14 +967,6 @@ fn validate_exact_string_count(string_count: usize) -> Result<(), ChordClawError
             "expected 4, 6, 7, or 8 strings, got {string_count}"
         )))
     }
-}
-
-fn validate_string_count(
-    count: usize,
-    expected: Option<usize>,
-    label: &str,
-) -> Result<(), ChordClawError> {
-    validate_count(count, expected, label)
 }
 
 fn validate_count(

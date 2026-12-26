@@ -17,6 +17,20 @@ pub(crate) struct CandidateToneSummary {
 }
 
 impl CandidateFormulaSummary {
+    pub(crate) fn from_formula(formula: &crate::formula::ChordFormula) -> CandidateFormulaSummary {
+        let mut summary = CandidateFormulaSummary {
+            tone_count: formula.tones().len() as u8,
+            degree_by_pitch: [0; 12],
+            semitone_by_pitch: [0; 12],
+        };
+        for tone in formula.tones() {
+            let idx = usize::from(tone.pitch_class);
+            summary.degree_by_pitch[idx] = tone.degree;
+            summary.semitone_by_pitch[idx] = tone.semitones as i8;
+        }
+        summary
+    }
+
     pub(crate) fn tone_for_pitch(
         self,
         pitch: crate::notes::PitchClass,

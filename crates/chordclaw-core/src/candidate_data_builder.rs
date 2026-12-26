@@ -3,8 +3,9 @@ use crate::formula::{
     ChordFormula, has_omitted_alteration, has_redundant_alteration, raw_tones_from_spec,
 };
 use crate::inline_vec::InlineVec;
+use crate::notes::prefer_flat_pitch;
 use crate::notes::{NoteLetter, NoteName, PitchClass, PitchSet};
-use crate::parse::{push_unique, validate_descriptor};
+use crate::parse::validate_descriptor;
 use crate::symbol::{Alteration, ChordSpec, Extension, MAX_ALTERATIONS, Quality, Seventh};
 
 pub(crate) const PITCH_SET_KEY_COUNT: usize = 1 << 12;
@@ -32,26 +33,12 @@ pub(crate) fn build_candidate_records() -> Vec<CandidateRecord> {
             records.push(CandidateRecord {
                 root,
                 spec: spec.clone(),
-                summary: formula_summary(&formula),
+                summary: CandidateFormulaSummary::from_formula(&formula),
                 formula_set: formula.pitch_set(),
             });
         }
     }
     records
-}
-
-fn formula_summary(formula: &ChordFormula) -> CandidateFormulaSummary {
-    let mut summary = CandidateFormulaSummary {
-        tone_count: formula.tones().len() as u8,
-        degree_by_pitch: [0; 12],
-        semitone_by_pitch: [0; 12],
-    };
-    for tone in formula.tones() {
-        let idx = usize::from(tone.pitch_class);
-        summary.degree_by_pitch[idx] = tone.degree;
-        summary.semitone_by_pitch[idx] = tone.semitones as i8;
-    }
-    summary
 }
 
 pub(crate) fn build_candidate_indices(records: &[CandidateRecord]) -> CandidateIndexData {
@@ -155,10 +142,6 @@ fn push_unique_note(notes: &mut Vec<NoteName>, note: NoteName) {
     }
 }
 
-fn prefer_flat_pitch(pitch: PitchClass) -> bool {
-    matches!(pitch.value(), 1 | 3 | 8 | 10)
-}
-
 fn candidate_specs() -> Vec<ChordSpec> {
     let mut specs = Vec::new();
     for quality in [
@@ -189,7 +172,7 @@ fn candidate_specs() -> Vec<ChordSpec> {
 
         for add in [9u8, 11, 13] {
             let mut spec = base.clone();
-            push_unique(&mut spec.adds, add);
+            spec.adds.insert_sorted_unique(add);
             specs.push(spec);
         }
 
@@ -197,7 +180,7 @@ fn candidate_specs() -> Vec<ChordSpec> {
             let mut six = base.clone();
             six.sixth = true;
             specs.push(six.clone());
-            push_unique(&mut six.adds, 9);
+            six.adds.insert_sorted_unique(9);
             specs.push(six);
         }
 
@@ -249,23 +232,6 @@ fn candidate_specs() -> Vec<ChordSpec> {
             }
         }
     }
-
-    let mut half_dim = ChordSpec {
-        quality: Quality::Minor,
-        seventh: Seventh::Minor,
-        extension: None,
-        sixth: false,
-        alt: false,
-        adds: InlineVec::default(),
-        alterations: inline_alterations(&[Alteration {
-            degree: 5,
-            accidental: -1,
-        }]),
-        omissions: InlineVec::default(),
-    };
-    specs.push(half_dim.clone());
-    half_dim.extension = Some(Extension::Ninth);
-    specs.push(half_dim);
 
     specs.retain(|spec| {
         validate_descriptor(spec).is_ok()

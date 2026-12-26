@@ -1,4 +1,5 @@
-use std::cmp::Ordering;
+use crate::notes::{accidental_text, write_accidentals};
+use std::fmt;
 
 use serde::Serialize;
 
@@ -57,7 +58,7 @@ impl Alteration {
         if !is_supported_alteration(degree, accidental) {
             return Err(ChordClawError::new(format!(
                 "unsupported alteration '{}{}'",
-                alteration_prefix(accidental),
+                accidental_text(accidental),
                 degree
             )));
         }
@@ -80,7 +81,7 @@ pub(crate) const fn is_supported_alteration(degree: u8, accidental: i8) -> bool 
     )
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 pub struct ChordSpec {
     pub(crate) quality: Quality,
     pub(crate) seventh: Seventh,
@@ -141,136 +142,86 @@ impl ChordSpec {
     }
 
     pub fn suffix(&self) -> String {
-        if self.quality == Quality::Power {
-            return "5".to_owned();
-        }
-        if self.alt {
-            let mut out = "alt".to_owned();
-            self.append_omissions(&mut out);
-            return out;
-        }
-
         let mut out = String::new();
-        let special_half_dim = self.quality == Quality::Minor
-            && self.seventh == Seventh::Minor
-            && self.extension.is_none()
-            && !self.sixth
-            && self.adds.is_empty()
-            && self.omissions.is_empty()
-            && self.alterations.as_slice()
-                == [Alteration {
-                    degree: 5,
-                    accidental: -1,
-                }];
-
-        if special_half_dim {
-            return "m7b5".to_owned();
-        }
-
-        let has_numbered_harmony =
-            self.sixth || self.seventh != Seventh::None || self.extension.is_some();
-        let deferred_sus = match self.quality {
-            Quality::Sus2 => Some("sus2"),
-            Quality::Sus4 => Some("sus4"),
-            _ => None,
-        };
-
-        match self.quality {
-            Quality::Major => {}
-            Quality::Minor => out.push('m'),
-            Quality::Diminished => out.push_str("dim"),
-            Quality::Augmented => out.push_str("aug"),
-            Quality::Sus2 | Quality::Sus4 if !has_numbered_harmony => {
-                out.push_str(deferred_sus.unwrap_or(""))
-            }
-            Quality::Sus2 | Quality::Sus4 => {}
-            Quality::Power => {}
-        }
-
-        if self.sixth {
-            out.push('6');
-            if self.adds.contains(&9) {
-                out.push_str("/9");
-            }
-        }
-
-        match self.extension {
-            Some(Extension::Ninth) => push_extension(&mut out, self, "9"),
-            Some(Extension::Eleventh) => push_extension(&mut out, self, "11"),
-            Some(Extension::Thirteenth) => push_extension(&mut out, self, "13"),
-            None => match self.seventh {
-                Seventh::None => {}
-                Seventh::Minor => out.push('7'),
-                Seventh::Major => {
-                    if self.quality == Quality::Minor {
-                        out.push_str("(maj7)");
-                    } else {
-                        out.push_str("maj7");
-                    }
-                }
-                Seventh::Diminished => out.push('7'),
-            },
-        }
-
-        if has_numbered_harmony && let Some(sus) = deferred_sus {
-            out.push_str(sus);
-        }
-
-        for add in &self.adds {
-            if self.sixth && *add == 9 {
-                continue;
-            }
-            out.push_str("add");
-            out.push_str(&add.to_string());
-        }
-
-        for alteration in &self.alterations {
-            let alteration_text = format!(
-                "{}{}",
-                alteration_prefix(alteration.accidental),
-                alteration.degree
-            );
-            if out.is_empty() && alteration_text.starts_with(['b', '#']) {
-                out.push('(');
-                out.push_str(&alteration_text);
-                out.push(')');
-            } else {
-                out.push_str(&alteration_text);
-            }
-        }
-
-        self.append_omissions(&mut out);
+        let _ = self.write_suffix(&mut out);
         out
     }
 
-    fn append_omissions(&self, out: &mut String) {
-        for omission in &self.omissions {
-            out.push_str("no");
-            out.push_str(&omission.to_string());
+    pub(crate) fn suffix_len(&self) -> usize {
+        struct Length(usize);
+        impl fmt::Write for Length {
+            fn write_str(&mut self, s: &str) -> fmt::Result {
+                self.0 += s.len();
+                Ok(())
+            }
         }
-    }
-}
-
-fn push_extension(out: &mut String, spec: &ChordSpec, text: &str) {
-    if spec.seventh == Seventh::Major && spec.quality == Quality::Minor {
-        out.push_str("(maj");
-        out.push_str(text);
-        out.push(')');
-        return;
+        let mut len = Length(0);
+        let _ = self.write_suffix(&mut len);
+        len.0
     }
 
-    match spec.seventh {
-        Seventh::Major => out.push_str("maj"),
-        Seventh::Diminished | Seventh::Minor | Seventh::None => {}
-    }
-    out.push_str(text);
-}
-
-pub(crate) fn alteration_prefix(accidental: i8) -> String {
-    match accidental.cmp(&0) {
-        Ordering::Less => "b".repeat(accidental.unsigned_abs() as usize),
-        Ordering::Equal => String::new(),
-        Ordering::Greater => "#".repeat(accidental.unsigned_abs() as usize),
+    fn write_suffix(&self, out: &mut impl fmt::Write) -> fmt::Result {
+        if self.quality == Quality::Power {
+            return out.write_str("5");
+        }
+        if self.alt {
+            out.write_str("alt")?;
+        } else {
+            out.write_str(match self.quality {
+                Quality::Minor => "m",
+                Quality::Diminished => "dim",
+                Quality::Augmented => "aug",
+                _ => "",
+            })?;
+            if self.sixth {
+                out.write_str(if self.adds.contains(&9) { "6/9" } else { "6" })?;
+            }
+            let number = match self.extension {
+                Some(Extension::Ninth) => "9",
+                Some(Extension::Eleventh) => "11",
+                Some(Extension::Thirteenth) => "13",
+                None if self.seventh != Seventh::None => "7",
+                None => "",
+            };
+            if self.seventh == Seventh::Major {
+                if self.quality == Quality::Minor {
+                    write!(out, "(maj{number})")?;
+                } else {
+                    write!(out, "maj{number}")?;
+                }
+            } else {
+                out.write_str(number)?;
+            }
+            match self.quality {
+                Quality::Sus2 => out.write_str("sus2")?,
+                Quality::Sus4 => out.write_str("sus4")?,
+                _ => {}
+            }
+            for add in &self.adds {
+                if !self.sixth || *add != 9 {
+                    write!(out, "add{add}")?;
+                }
+            }
+            // Keep a leading accidental separate from the root.
+            let bare = self.quality == Quality::Major
+                && number.is_empty()
+                && !self.sixth
+                && self.adds.is_empty();
+            for (idx, alteration) in self.alterations.iter().enumerate() {
+                if bare && idx == 0 {
+                    out.write_char('(')?;
+                }
+                write_accidentals(out, alteration.accidental)?;
+                write!(out, "{}", alteration.degree)?;
+                if bare && idx == 0 {
+                    out.write_char(')')?;
+                }
+            }
+        }
+        for omission in &self.omissions {
+            write!(out, "no{omission}")?;
+        }
+        Ok(())
     }
 }
 

@@ -335,7 +335,7 @@ fn identify_accepts_unicode_tuning_glyphs() {
 
     assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("Notes: F# B E A C# F#"));
+    assert!(stdout.contains("Notes: F# B E G## C# F#"));
 }
 
 #[test]
@@ -527,32 +527,32 @@ fn voicings_rejects_frets_outside_standard_range() {
         .output()
         .expect("run chordclaw voicings --min-fret 31");
 
-    assert_eq!(output.status.code(), Some(65));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("standard guitar range"));
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("0..=30"));
 
     let output = chordclaw()
         .args(["voicings", "--max-fret", "31", "C"])
         .output()
         .expect("run chordclaw voicings --max-fret 31");
 
-    assert_eq!(output.status.code(), Some(65));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("standard guitar range"));
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("0..=30"));
 
     let output = chordclaw()
         .args(["voicings", "--max-span", "31", "C"])
         .output()
         .expect("run chordclaw voicings --max-span 31");
 
-    assert_eq!(output.status.code(), Some(65));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("standard guitar range"));
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("0..=30"));
 
     let output = chordclaw()
         .args(["voicings", "--min-fret", "13", "--max-fret", "12", "C"])
         .output()
         .expect("run chordclaw voicings --min-fret 13 --max-fret 12");
 
-    assert_eq!(output.status.code(), Some(65));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("min_fret"));
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--min-fret"));
 }
 
 #[test]
@@ -652,4 +652,59 @@ fn compact_tuning_explains_lowercase_flat_ambiguity() {
         .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("uppercase B"));
+}
+
+#[test]
+fn inferred_tuning_and_unicode_dashes_match_normal_input() {
+    for (args, plain) in [
+        (vec!["identify", "--tuning", "", "2010"], "2010"),
+        (vec!["identify", "10–x−11–9–8–x"], "10-x-11-9-8-x"),
+    ] {
+        let output = chordclaw().args(args).output().expect("identify");
+        assert_success(&output);
+        assert_eq!(
+            output.stdout,
+            chordclaw()
+                .args(["identify", plain])
+                .output()
+                .expect("plain identify")
+                .stdout
+        );
+    }
+}
+
+#[test]
+fn implicit_maximum_leaves_room_for_a_full_span() {
+    for min in ["10", "11"] {
+        let output = chordclaw()
+            .args(["voicings", "--min-fret", min, "--json", "C"])
+            .output()
+            .expect("voicings");
+        assert_success(&output);
+        let shapes: Vec<serde_json::Value> =
+            serde_json::from_slice(&output.stdout).expect("voicings array");
+        assert!(shapes.iter().any(|s| {
+            s["frets"]
+                .as_array()
+                .expect("frets")
+                .iter()
+                .any(|f| f.as_u64().is_some_and(|n| n > 12))
+        }));
+    }
+}
+
+#[test]
+fn invalid_options_report_flag_names_and_usage_status() {
+    for (flag, value) in [
+        ("--instrument", "foo"),
+        ("--min-fret", "256"),
+        ("--tuning", "invalid"),
+    ] {
+        let output = chordclaw()
+            .args(["voicings", flag, value, "C"])
+            .output()
+            .expect("voicings");
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains(flag));
+    }
 }

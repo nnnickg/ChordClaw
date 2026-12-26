@@ -1893,6 +1893,10 @@ fn curated_search_matches_exhaustive_ranking_across_instruments() {
         ("DGBE", "Am7"),
         ("CGCGCE", "C7b9#9"),
         ("DADGAD", "D/F#"),
+        ("DADGAD", "Dsus4"),
+        ("CGCEGD", "Cadd9"),
+        ("EADGBE", "Bm"),
+        ("E3,A3,D4,G4,B3,E4", "F"),
         ("EADGBE", "Caltno1"),
         ("BEADGBE", "C13b9#9"),
         ("F#BEADGBE", "Cmaj13#11"),
@@ -1926,5 +1930,163 @@ fn curated_search_matches_exhaustive_ranking_across_instruments() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn descriptor_groups_cannot_complete_partial_tokens() {
+    for text in [
+        "C7b(9)",
+        "C7+(9)",
+        "C(Δ)(7)",
+        "C7(#)(11)",
+        "C6(9)",
+        "C7((b9))",
+        "C7()",
+    ] {
+        assert!(ChordSymbol::parse(text).is_err(), "{text}");
+    }
+    assert_eq!(ChordSymbol::parse("C7(b9)(#11)").unwrap().name(), "C7b9#11");
+}
+
+#[test]
+fn added_extensions_are_unique_and_canonical() {
+    for text in [
+        "C9add9",
+        "C11add9",
+        "C11add11",
+        "C13add9",
+        "C13add13",
+        "Cadd2maj9",
+    ] {
+        assert!(ChordSymbol::parse(text).is_err(), "{text}");
+    }
+    for (text, name) in [
+        ("C7add9", "C9"),
+        ("Cm7add2", "Cm9"),
+        ("Cmaj7add9", "Cmaj9"),
+        ("C13add11", "C13add11"),
+        ("Caltno1no3", "Caltno1no3"),
+    ] {
+        let symbol = ChordSymbol::parse(text).unwrap();
+        assert_eq!(symbol.name(), name);
+        assert_eq!(symbol.spec().suffix_len(), name.len() - 1);
+        assert_eq!(symbol, ChordSymbol::parse(name).unwrap());
+    }
+}
+
+#[test]
+fn slash_bass_cannot_restore_an_omitted_pitch() {
+    for text in [
+        "Cno5/G",
+        "Cmaj7no3/E",
+        "Cno5/F##",
+        "Cmno3/D#",
+        "Cmaj7no1/B#",
+    ] {
+        assert!(ChordSymbol::parse(text).is_err(), "{text}");
+    }
+    assert!(ChordSymbol::parse("Cno5/D").is_ok());
+}
+
+#[test]
+fn bass_and_played_notes_follow_the_identified_harmony() {
+    assert_eq!(primary("3x3121"), "Db/G");
+    let diminished = identify("x4535x").unwrap();
+    assert_eq!(diminished.primary.unwrap().symbol, "Dbdim7");
+    assert_eq!(
+        diminished
+            .notes
+            .iter()
+            .map(|n| n.note.to_string())
+            .collect::<Vec<_>>(),
+        ["Db", "Abb", "Cbb", "Fb"]
+    );
+    let aliases = identify("xx2333").unwrap().aliases;
+    assert!(aliases.iter().any(|a| a.symbol == "Bb6/E"));
+    assert!(
+        aliases
+            .iter()
+            .any(|a| a.symbol == "Ebmaj7b9no1/Fb" && a.class == AnalysisClass::TheoreticalAlias)
+    );
+    assert!(
+        aliases
+            .iter()
+            .all(|a| !a.symbol.ends_with("/Fb") || a.class == AnalysisClass::TheoreticalAlias)
+    );
+}
+
+#[test]
+fn rootless_minor_ninth_is_a_useful_alias() {
+    let result = identify("xx1333").unwrap();
+    assert_eq!(result.primary.unwrap().symbol, "Ebmaj7");
+    let alias = result
+        .aliases
+        .iter()
+        .find(|a| a.symbol == "Cm9no1/Eb")
+        .unwrap();
+    assert_eq!(alias.class, AnalysisClass::UsefulAlias);
+    assert_eq!(alias.omissions, ["1"]);
+}
+
+fn score_shape(chord: &str, tuning: Tuning, shape: &str) -> VoicingScoreBreakdown {
+    let shape = Fingering::parse_with_string_count(shape, tuning.string_count()).unwrap();
+    VoicingScoreContext::new(chord, tuning)
+        .unwrap()
+        .breakdown(shape.frets())
+        .unwrap()
+}
+
+#[test]
+fn open_substitutions_must_preserve_bass_and_required_tones() {
+    for (chord, shape) in [("E/B", "7x6400"), ("A/C#", "x4x220"), ("Dadd11", "x54035")] {
+        assert_eq!(
+            score_shape(chord, STANDARD_TUNING, shape).open_chord_tone_bypass_cost,
+            0,
+            "{shape}"
+        );
+    }
+    assert_eq!(
+        score_shape("C", STANDARD_TUNING, "x355x0").open_chord_tone_bypass_cost,
+        48
+    );
+}
+
+#[test]
+fn late_reentrant_strings_disable_only_the_preferred_bass() {
+    let tuning = Tuning::parse("E3,A3,D4,G4,B3,E4").unwrap();
+    assert_eq!(
+        identify_with_tuning("xx3211", tuning)
+            .unwrap()
+            .primary
+            .unwrap()
+            .symbol,
+        "F"
+    );
+    assert_eq!(
+        score_shape("F", tuning, "xx3211").preferred_bass_mismatch_cost,
+        0
+    );
+    assert!(
+        VoicingScoreContext::new("F/A", tuning)
+            .unwrap()
+            .breakdown(Fingering::parse("xx3211").unwrap().frets())
+            .is_err()
+    );
+    assert!(!Tuning::parse("G3,C4,E4,A3").unwrap().prefers_root_bass());
+}
+
+#[test]
+fn all_open_and_five_string_barres_receive_guitar_bonuses() {
+    assert_eq!(
+        score_shape("Dsus4", Tuning::parse("DADGAD").unwrap(), "000000").instrument_bonus,
+        8
+    );
+    assert_eq!(
+        score_shape("Cadd9", Tuning::parse("CGCEGD").unwrap(), "000000").instrument_bonus,
+        32
+    );
+    for (chord, shape) in [("Bm", "x24432"), ("Bb", "x13331"), ("C", "x35553")] {
+        assert!(score_shape(chord, STANDARD_TUNING, shape).barre_grip_bonus > 0);
     }
 }

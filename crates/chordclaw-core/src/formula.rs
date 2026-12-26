@@ -1,5 +1,4 @@
-use std::cmp::Ordering;
-use std::fmt::{self, Write as _};
+use std::fmt;
 
 use serde::{Serialize, Serializer};
 
@@ -29,26 +28,13 @@ impl IntervalName {
     pub(crate) const fn new(degree: u8, semitones: i16) -> Self {
         Self { degree, semitones }
     }
-
-    pub(crate) fn is_natural_fifth(self) -> bool {
-        self.degree == 5 && self.semitones == natural_semitones(5)
-    }
 }
 
 impl fmt::Display for IntervalName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let natural = natural_semitones(self.degree);
         let delta = self.semitones - natural;
-        let ch = match delta.cmp(&0) {
-            Ordering::Less => 'b',
-            Ordering::Equal => '\0',
-            Ordering::Greater => '#',
-        };
-        if ch != '\0' {
-            for _ in 0..delta.unsigned_abs() {
-                f.write_char(ch)?;
-            }
-        }
+        crate::notes::write_accidentals(f, delta as i8)?;
         write!(f, "{}", self.degree)
     }
 }
@@ -332,6 +318,18 @@ pub(crate) fn reject_enharmonic_chord_tone_bass(
     let Some(bass) = symbol.bass else {
         return Ok(());
     };
+    if !symbol.spec.omissions.is_empty()
+        && raw_tones_without_omissions(&symbol.spec)
+            .iter()
+            .any(|tone| {
+                symbol.spec.omissions.contains(&tone.degree)
+                    && symbol.root.pitch_class().transpose(tone.semitones) == bass.pitch_class()
+            })
+    {
+        return Err(ChordClawError::new(format!(
+            "invalid slash chord bass '{bass}': bass restores an omitted tone"
+        )));
+    }
     let Some(tone) = formula.tone_for_pitch(bass.pitch_class()) else {
         return Ok(());
     };
@@ -350,12 +348,6 @@ pub(crate) fn reject_redundant_formula(
     symbol: &ChordSymbol,
     formula: &ChordFormula,
 ) -> Result<(), ChordClawError> {
-    if has_alt_modifiers(&symbol.spec) {
-        return Err(ChordClawError::new(format!(
-            "invalid chord symbol '{}': alt is already a complete altered dominant set",
-            symbol.name()
-        )));
-    }
     if has_omitted_alteration(&symbol.spec) {
         return Err(ChordClawError::new(format!(
             "redundant chord symbol '{}': altered degree is also omitted",
@@ -381,14 +373,6 @@ pub(crate) fn reject_redundant_formula(
         )));
     }
     Ok(())
-}
-
-pub(crate) fn has_alt_modifiers(spec: &ChordSpec) -> bool {
-    spec.alt
-        && (spec.extension.is_some()
-            || spec.sixth
-            || !spec.adds.is_empty()
-            || !spec.alterations.is_empty())
 }
 
 pub(crate) fn has_omitted_alteration(spec: &ChordSpec) -> bool {

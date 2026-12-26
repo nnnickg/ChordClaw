@@ -1,10 +1,12 @@
+use crate::notes::fingering_compact_key;
 use serde::Serialize;
 
 use crate::formula::ChordFormula;
 use crate::identify::InferredOmission;
 use crate::notes::{GuitarTuning, Instrument, PitchClass};
 use crate::voicing::{
-    BassRule, FretProfile, VoicingCandidate, VoicingMode, VoicingOptions, fret_profile,
+    BassRule, FretProfile, OmissionRules, PartialVoicingState, VoicingCandidate, VoicingMode,
+    VoicingOptions, fret_profile,
 };
 use crate::{MAX_DIVERSITY_SCORE_WINDOW, MAX_STRING_COUNT};
 
@@ -39,91 +41,41 @@ pub struct VoicingScoreBreakdown {
     pub instrument_bonus: u32,
 }
 
-pub(crate) fn voicing_score_with_profile(
-    frets: &[Option<u8>; MAX_STRING_COUNT],
-    tuning: &GuitarTuning,
-    bass_rule: BassRule,
-    formula: &ChordFormula,
-    omissions: &[InferredOmission],
-    string_count: usize,
-    profile: &FretProfile,
-) -> u32 {
-    // Single source of truth: the breakdown computes every component, and the
-    // ranking score is its total. Keeping one implementation means `--explain`
-    // can never disagree with the score that actually drives ranking.
-    voicing_score_breakdown_with_profile(
-        frets,
-        tuning,
-        bass_rule,
-        formula,
-        omissions,
-        string_count,
-        profile,
-    )
-    .total
-}
-
 pub(crate) fn voicing_score_breakdown_with_profile(
     frets: &[Option<u8>; MAX_STRING_COUNT],
     tuning: &GuitarTuning,
     bass_rule: BassRule,
     formula: &ChordFormula,
     omissions: &[InferredOmission],
-    string_count: usize,
-    profile: &FretProfile,
+    rules: &OmissionRules,
+    state: &PartialVoicingState,
 ) -> VoicingScoreBreakdown {
-    if profile.active_count == 0 {
-        return VoicingScoreBreakdown {
-            total: u32::MAX,
-            position_cost: 0,
-            relative_fret_cost: 0,
-            fret_span_cost: 0,
-            active_string_cost: 0,
-            internal_mute_cost: 0,
-            adjacent_fret_jump_cost: 0,
-            duplicate_pitch_cost: 0,
-            high_open_mix_cost: 0,
-            low_open_gap_cost: 0,
-            preferred_bass_mismatch_cost: 0,
-            open_position_bonus: 0,
-            open_root_bass_bonus: 0,
-            open_bass_grip_bonus: 0,
-            closed_shape_bonus: 0,
-            barre_grip_bonus: 0,
-            compact_low_grip_bonus: 0,
-            jazz_shell_bonus: 0,
-            harmonic_defect_cost: 0,
-            internal_mute_quality_cost: 0,
-            trailing_mute_cost: 0,
-            sparse_duplicate_pitch_cost: 0,
-            open_chord_tone_bypass_cost: 0,
-            low_added_ninth_cluster_cost: 0,
-            fingering_complexity_cost: 0,
-            instrument_cost: 0,
-            instrument_bonus: 0,
-        };
-    }
-
+    let string_count = tuning.string_count();
+    let profile = &state.profile;
+    let actual_bass = state.lowest_pitch.map(|(_, pitch)| pitch);
     let non_open = profile.non_open();
     let position_cost = position_cost(profile);
     let relative_fret_cost = relative_fret_cost(profile);
     let fret_span_cost = fret_span_cost(profile);
     let active_string_cost = active_string_cost(profile.active_count, string_count);
     let internal_mute_cost = internal_mute_cost(profile);
-    let adjacent_fret_jump_cost = adjacent_fret_jump_cost(frets, string_count);
-    let duplicate_pitch_cost = duplicate_pitch_cost(frets, tuning, string_count);
+    let adjacent_fret_jump_cost = state.adjacent_jump_cost;
+    let duplicate_pitch_cost = state.duplicate_pitch_cost;
     let high_open_mix_cost = high_open_mix_cost(frets, tuning.instrument(), profile, string_count);
     let low_open_gap_cost = low_open_gap_cost(frets, string_count);
     let preferred_bass_mismatch_cost =
-        preferred_bass_mismatch_cost(frets, tuning, bass_rule.preferred(), string_count);
+        if bass_rule.preferred().is_some() && bass_rule.preferred() != actual_bass {
+            BASS_MISMATCH_COST
+        } else {
+            0
+        };
     let harmonic_defect_cost = voicing_omission_cost(omissions, formula);
     let internal_mute_quality_cost =
         internal_mute_quality_cost(profile, formula, tuning.instrument());
     let trailing_mute_cost = trailing_mute_cost(formula, profile);
-    let sparse_duplicate_pitch_cost =
-        sparse_duplicate_pitch_cost(frets, tuning, formula, profile, string_count);
+    let sparse_duplicate_pitch_cost = sparse_duplicate_pitch_cost(state, formula, string_count);
     let open_chord_tone_bypass_cost =
-        open_chord_tone_bypass_cost(frets, tuning, formula, profile, string_count);
+        open_chord_tone_bypass_cost(frets, tuning, rules, state, bass_rule);
     let low_added_ninth_cluster_cost =
         low_added_ninth_cluster_cost(frets, tuning, formula, string_count);
     let fingering_complexity_cost = if profile.non_open_count <= 4 {
@@ -137,8 +89,7 @@ pub(crate) fn voicing_score_breakdown_with_profile(
     let instrument_bonus =
         instrument_voicing_bonus(frets, tuning.instrument(), formula, profile, string_count);
     let open_position_bonus = open_position_bonus(profile, string_count);
-    let open_root_bass_bonus =
-        open_root_bass_bonus(frets, tuning, bass_rule.preferred(), string_count);
+    let open_root_bass_bonus = open_root_bass_bonus(state, bass_rule.preferred(), string_count);
     let open_bass_grip_bonus = open_bass_grip_bonus(frets, profile.has_open, string_count);
     let closed_shape_bonus = closed_shape_bonus(non_open, profile, string_count);
     let barre_grip_bonus = barre_grip_bonus(frets, non_open, profile, string_count);
@@ -365,45 +316,6 @@ fn voicing_position_tie_break(string_count: usize, profile: &FretProfile) -> u8 
     }
 }
 
-fn fingering_compact_key(
-    frets: &[Option<u8>; MAX_STRING_COUNT],
-    string_count: usize,
-) -> ([u8; 32], usize) {
-    let mut out = [0; 32];
-    let mut len = 0;
-    let dashed = frets
-        .iter()
-        .take(string_count)
-        .flatten()
-        .any(|fret| *fret > 9);
-
-    for (idx, fret) in frets.iter().take(string_count).enumerate() {
-        if dashed && idx > 0 {
-            out[len] = b'-';
-            len += 1;
-        }
-        match fret {
-            Some(value) => {
-                if *value >= 10 {
-                    out[len] = b'0' + (*value / 10);
-                    len += 1;
-                    out[len] = b'0' + (*value % 10);
-                    len += 1;
-                } else {
-                    out[len] = b'0' + *value;
-                    len += 1;
-                }
-            }
-            None => {
-                out[len] = b'x';
-                len += 1;
-            }
-        }
-    }
-
-    (out, len)
-}
-
 fn diversity_score_window(best_score: u32) -> u32 {
     let window = match best_score {
         0..=5 => 12,
@@ -587,7 +499,7 @@ fn fret_span_cost(profile: &FretProfile) -> u32 {
     u32::from(span) * u32::from(span)
 }
 
-fn active_string_cost(active_count: usize, string_count: usize) -> u32 {
+pub(crate) fn active_string_cost(active_count: usize, string_count: usize) -> u32 {
     if active_count == string_count {
         return 0;
     }
@@ -618,49 +530,6 @@ fn internal_mute_cost(profile: &FretProfile) -> u32 {
     } else {
         count * 10
     }
-}
-
-fn adjacent_fret_jump_cost(frets: &[Option<u8>; MAX_STRING_COUNT], string_count: usize) -> u32 {
-    let mut previous = None;
-    let mut cost = 0;
-    for fret in frets
-        .iter()
-        .take(string_count)
-        .flatten()
-        .copied()
-        .filter(|fret| *fret > 0)
-    {
-        if let Some(previous) = previous {
-            let jump = fret.abs_diff(previous);
-            if jump > 2 {
-                let excess = u32::from(jump - 2);
-                cost += excess * excess * 4;
-            }
-        }
-        previous = Some(fret);
-    }
-    cost
-}
-
-fn duplicate_pitch_cost(
-    frets: &[Option<u8>; MAX_STRING_COUNT],
-    tuning: &GuitarTuning,
-    string_count: usize,
-) -> u32 {
-    let mut counts = [0u8; 12];
-    for (string, fret) in frets.iter().take(string_count).enumerate() {
-        let Some(fret) = fret else {
-            continue;
-        };
-        let pitch = tuning.pitch_at(string, *fret);
-        counts[usize::from(pitch.value())] += 1;
-    }
-
-    counts
-        .iter()
-        .map(|count| count.saturating_sub(2))
-        .map(|excess| u32::from(excess) * 8)
-        .sum()
 }
 
 fn high_open_mix_cost(
@@ -804,31 +673,6 @@ fn low_open_gap_cost(frets: &[Option<u8>; MAX_STRING_COUNT], string_count: usize
 
 pub(crate) const BASS_MISMATCH_COST: u32 = 100;
 
-fn preferred_bass_mismatch_cost(
-    frets: &[Option<u8>; MAX_STRING_COUNT],
-    tuning: &GuitarTuning,
-    preferred_bass: Option<PitchClass>,
-    string_count: usize,
-) -> u32 {
-    let Some(preferred_bass) = preferred_bass else {
-        return 0;
-    };
-    let actual = frets
-        .iter()
-        .take(string_count)
-        .enumerate()
-        .filter_map(|(string, fret)| {
-            fret.map(|fret| (tuning.absolute_pitch(string, fret), string, fret))
-        })
-        .min_by_key(|(absolute_pitch, _, _)| *absolute_pitch)
-        .map(|(_, string, fret)| tuning.pitch_at(string, fret));
-    if actual == Some(preferred_bass) {
-        0
-    } else {
-        BASS_MISMATCH_COST
-    }
-}
-
 pub(crate) fn voicing_omission_cost(omissions: &[InferredOmission], formula: &ChordFormula) -> u32 {
     let upper_structure = has_upper_structure(formula);
     omissions
@@ -940,9 +784,7 @@ fn guitar_open_position_bonus(profile: &FretProfile, string_count: usize) -> u32
         return 0;
     }
 
-    let Some(max) = profile.max_non_open else {
-        return 0;
-    };
+    let max = profile.max_non_open.unwrap_or(0);
     if max <= 3 && profile.trailing_mutes == 0 {
         8
     } else {
@@ -966,12 +808,8 @@ fn guitar_open_treble_extension_bonus(
         return 0;
     }
 
-    let Some(span) = profile.fret_span() else {
-        return 0;
-    };
-    let Some(max) = profile.max_non_open else {
-        return 0;
-    };
+    let span = profile.fret_span().unwrap_or(0);
+    let max = profile.max_non_open.unwrap_or(0);
     if span <= 4 && max <= 5 { 24 } else { 0 }
 }
 
@@ -1043,12 +881,11 @@ fn ukulele_treble_mute_cost(
 }
 
 fn sparse_duplicate_pitch_cost(
-    frets: &[Option<u8>; MAX_STRING_COUNT],
-    tuning: &GuitarTuning,
+    state: &PartialVoicingState,
     formula: &ChordFormula,
-    profile: &FretProfile,
     string_count: usize,
 ) -> u32 {
+    let profile = &state.profile;
     let active_count = profile.active_count;
     let internal_mute_count = profile.internal_mutes;
     if active_count >= 5 && internal_mute_count == 0 {
@@ -1060,20 +897,7 @@ fn sparse_duplicate_pitch_cost(
         return 0;
     }
 
-    let mut counts = [0u8; 12];
-    for (string, fret) in frets.iter().take(string_count).enumerate() {
-        let Some(fret) = fret else {
-            continue;
-        };
-        let pitch = tuning.pitch_at(string, *fret);
-        counts[usize::from(pitch.value())] += 1;
-    }
-
-    let duplicate_instances = counts
-        .iter()
-        .map(|count| count.saturating_sub(1))
-        .map(u32::from)
-        .sum::<u32>();
+    let duplicate_instances = (active_count - state.pitch_set.len()) as u32;
     if duplicate_instances == 0 {
         return 0;
     }
@@ -1093,10 +917,12 @@ fn sparse_duplicate_pitch_cost(
 fn open_chord_tone_bypass_cost(
     frets: &[Option<u8>; MAX_STRING_COUNT],
     tuning: &GuitarTuning,
-    formula: &ChordFormula,
-    profile: &FretProfile,
-    string_count: usize,
+    rules: &OmissionRules,
+    state: &PartialVoicingState,
+    bass_rule: BassRule,
 ) -> u32 {
+    let profile = &state.profile;
+    let string_count = tuning.string_count();
     if !profile.has_open
         || dense_open_bass_grip(frets, string_count)
         || compact_open_treble_grip(frets, profile, string_count)
@@ -1104,14 +930,34 @@ fn open_chord_tone_bypass_cost(
         return 0;
     }
 
-    let target = formula.pitch_set();
+    let target = rules.formula_target;
     frets
         .iter()
         .take(string_count)
         .enumerate()
         .filter_map(|(string, fret)| fret.map(|fret| (string, fret)))
         .filter(|(_, fret)| *fret > 3)
-        .filter(|(string, _)| target.contains(tuning.pitch_at(*string, 0)))
+        .filter(|&(string, fret)| {
+            let open = tuning.pitch_at(string, 0);
+            if !target.contains(open) {
+                return false;
+            }
+            // Lowering one string can only leave the old bass in place or make this string lowest.
+            if let Some((lowest, bass)) = state.lowest_pitch
+                && bass_rule.preferred() == Some(bass)
+                && open != bass
+                && tuning.absolute_pitch(string, 0) < lowest
+            {
+                return false;
+            }
+            let pitch = tuning.pitch_at(string, fret);
+            let mut played = state.pitch_set;
+            if state.pitch_counts[usize::from(pitch.value())] == 1 {
+                played.bits &= !(1 << pitch.value());
+            }
+            played.insert(open);
+            rules.contains(target.difference(played))
+        })
         .map(|(_, fret)| {
             let excess = u32::from(fret.saturating_sub(3));
             excess * excess * 12
@@ -1224,16 +1070,23 @@ fn minimum_fingers(frets: &[Option<u8>], remaining: u8, blocked: u8) -> usize {
         }
         match fret {
             Some(f) if f < lowest => break,
-            Some(f) if f > lowest => higher = true,
-            None => muted += 1,
-            Some(_) => {
-                covered |= 1 << end;
-                let count = covered.count_ones();
-                if muted == 0 || (count >= 3 && higher && muted <= count) {
-                    let next_blocked = if muted == 0 { blocked } else { blocked | span };
-                    best = best.min(1 + minimum_fingers(frets, remaining & !covered, next_blocked));
+            Some(f) if f > lowest => {
+                let first_higher = !higher;
+                higher = true;
+                if !first_higher || muted == 0 {
+                    continue;
                 }
             }
+            None => {
+                muted += 1;
+                continue;
+            }
+            Some(_) => covered |= 1 << end,
+        }
+        let count = covered.count_ones();
+        if muted == 0 || (count >= 3 && higher && muted <= count) {
+            let next_blocked = if muted == 0 { blocked } else { blocked | span };
+            best = best.min(1 + minimum_fingers(frets, remaining & !covered, next_blocked));
         }
     }
     best.min(1 + minimum_fingers(frets, remaining & !(1 << start), blocked))
@@ -1284,14 +1137,14 @@ fn dense_open_bass_grip(frets: &[Option<u8>; MAX_STRING_COUNT], string_count: us
     min >= 5 && max.saturating_sub(min) <= 4
 }
 
-fn has_upper_structure(formula: &ChordFormula) -> bool {
+pub(crate) fn has_upper_structure(formula: &ChordFormula) -> bool {
     formula
         .tones
         .iter()
         .any(|tone| matches!(tone.degree, 6 | 7 | 9 | 11 | 13))
 }
 
-fn formula_has_degree(formula: &ChordFormula, degree: u8) -> bool {
+pub(crate) fn formula_has_degree(formula: &ChordFormula, degree: u8) -> bool {
     formula.tones.iter().any(|tone| tone.degree == degree)
 }
 
@@ -1316,51 +1169,17 @@ fn open_position_bonus(profile: &FretProfile, string_count: usize) -> u32 {
 }
 
 fn open_root_bass_bonus(
-    frets: &[Option<u8>; MAX_STRING_COUNT],
-    tuning: &GuitarTuning,
+    state: &PartialVoicingState,
     expected_bass: Option<PitchClass>,
     string_count: usize,
 ) -> u32 {
-    let Some(expected_bass) = expected_bass else {
-        return 0;
-    };
-
-    let mut played_count = 0;
-    let mut lowest_played = None;
-    for (idx, fret) in frets.iter().take(string_count).enumerate() {
-        let Some(value) = fret else {
-            continue;
-        };
-        played_count += 1;
-        let absolute_pitch = tuning.absolute_pitch(idx, *value);
-        if lowest_played.is_none_or(|(current, _, _)| absolute_pitch < current) {
-            lowest_played = Some((absolute_pitch, idx, *value));
-        }
-    }
-
-    let Some((_, lowest_string, lowest_fret)) = lowest_played else {
-        return 0;
-    };
-    if lowest_fret != 0 {
+    if !state.lowest_is_open
+        || state.lowest_pitch.map(|(_, pitch)| pitch) != expected_bass
+        || state.profile.max_non_open.unwrap_or(0) > 4
+    {
         return 0;
     }
-
-    let bass = tuning.pitch_at(lowest_string, lowest_fret);
-    if bass != expected_bass {
-        return 0;
-    }
-
-    let max_fret = frets
-        .iter()
-        .take(string_count)
-        .flatten()
-        .copied()
-        .max()
-        .unwrap_or(0);
-    if max_fret > 4 {
-        return 0;
-    }
-
+    let played_count = state.profile.active_count;
     if string_count >= 6 {
         match played_count {
             5.. => 18,
@@ -1463,7 +1282,11 @@ fn barre_grip_bonus(
     profile: &FretProfile,
     string_count: usize,
 ) -> u32 {
-    if profile.has_open || profile.active_count != string_count || profile.internal_mutes > 0 {
+    if profile.has_open
+        || (profile.active_count != string_count
+            && !(string_count == 6 && profile.active_count == 5))
+        || profile.internal_mutes > 0
+    {
         return 0;
     }
 
@@ -1488,6 +1311,7 @@ fn barre_grip_bonus(
     }
 
     match min {
+        0..=5 if profile.active_count < string_count => 8,
         0..=5 => 12,
         6..=8 => 4,
         _ => 2,
@@ -1554,6 +1378,12 @@ mod tests {
 
     #[test]
     fn finger_assignment_allows_real_barres_across_muted_strings() {
+        for shape in [
+            [Some(1), None, Some(1), Some(1), Some(2), Some(3), Some(5)],
+            [Some(1), Some(2), None, Some(1), Some(1), Some(3), Some(4)],
+        ] {
+            assert_eq!(minimum_finger_count(&shape), 4);
+        }
         let f_with_muted_g = frets(&[Some(1), Some(3), Some(3), None, Some(1), Some(1)]);
         assert_eq!(minimum_finger_count(&f_with_muted_g[..6]), 3);
 

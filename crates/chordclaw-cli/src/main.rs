@@ -3,10 +3,10 @@ use std::{fmt, io};
 
 use chordclaw_core::{
     AnalysisClass, ChordAnalysis, ChordClawError, ChordClawErrorKind, DEFAULT_LIMIT,
-    DEFAULT_MAX_FRET, DEFAULT_MAX_SPAN, DEFAULT_MIN_FRET, Fingering, GUITAR8_STRING_COUNT,
-    GuitarTuning, IdentifyResult, Instrument, MAX_LIMIT, MAX_STANDARD_FRET, Voicing, VoicingMode,
-    VoicingOptions, VoicingScoreBreakdown, VoicingScoreContext, analyze_symbol,
-    identify_fingering_with_tuning, voicings_with_tuning,
+    DEFAULT_MAX_FRET, DEFAULT_MAX_SPAN, DEFAULT_MIN_FRET, Fingering, GuitarTuning, IdentifyResult,
+    Instrument, MAX_LIMIT, MAX_STANDARD_FRET, Voicing, VoicingMode, VoicingOptions,
+    VoicingScoreBreakdown, VoicingScoreContext, analyze_symbol, identify_fingering_with_tuning,
+    voicings_with_tuning,
 };
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use clap_complete::{Shell, generate};
@@ -53,39 +53,25 @@ fn run() -> Result<ExitCode, CliError> {
 }
 
 #[derive(Debug)]
-enum CliError {
-    Core(ChordClawError),
-    Message {
-        kind: ChordClawErrorKind,
-        message: String,
-    },
-}
+struct CliError(ChordClawError);
 
 impl CliError {
     fn usage(message: impl Into<String>) -> Self {
-        Self::message(ChordClawErrorKind::Usage, message)
+        Self(ChordClawError::with_kind(
+            ChordClawErrorKind::Usage,
+            message,
+        ))
     }
 
     fn internal(message: impl Into<String>) -> Self {
-        Self::message(ChordClawErrorKind::Internal, message)
-    }
-
-    fn message(kind: ChordClawErrorKind, message: impl Into<String>) -> Self {
-        Self::Message {
-            kind,
-            message: message.into(),
-        }
-    }
-
-    fn kind(&self) -> ChordClawErrorKind {
-        match self {
-            Self::Core(error) => error.kind(),
-            Self::Message { kind, .. } => *kind,
-        }
+        Self(ChordClawError::with_kind(
+            ChordClawErrorKind::Internal,
+            message,
+        ))
     }
 
     fn exit_code(&self) -> u8 {
-        match self.kind() {
+        match self.0.kind() {
             ChordClawErrorKind::Data => 65,
             ChordClawErrorKind::Usage => 2,
             ChordClawErrorKind::Internal => 1,
@@ -95,16 +81,13 @@ impl CliError {
 
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Core(error) => error.fmt(f),
-            Self::Message { message, .. } => f.write_str(message),
-        }
+        self.0.fmt(f)
     }
 }
 
 impl From<ChordClawError> for CliError {
     fn from(value: ChordClawError) -> Self {
-        Self::Core(value)
+        Self(value)
     }
 }
 
@@ -229,8 +212,7 @@ fn cmd_identify(matches: &ArgMatches) -> Result<(), CliError> {
         return Err(CliError::usage("--diagram cannot be used with --json"));
     }
     let fingering_text = required_string(matches, "fingering")?;
-    let instrument = optional_instrument(matches)?;
-    let tuning = identify_tuning(matches, instrument, fingering_text)?;
+    let tuning = resolve_tuning(matches, Some(fingering_text))?;
     let fingering = Fingering::parse_with_string_count(fingering_text, tuning.string_count())?;
     let result = identify_fingering_with_tuning(&fingering, tuning)?;
     if matches.get_flag("json") {
@@ -251,21 +233,25 @@ fn cmd_voicings(matches: &ArgMatches) -> Result<(), CliError> {
         return Err(CliError::usage("--diagram cannot be used with --json"));
     }
     let chord = required_string(matches, "chord")?;
-    let instrument = optional_instrument(matches)?;
-    let tuning = optional_tuning(matches, instrument)?;
+    let tuning = resolve_tuning(matches, None)?;
     let all = matches.get_flag("all");
     if all && matches.get_one::<String>("limit").is_some() {
         return Err(CliError::usage("--all cannot be used with --limit"));
     }
     let min_fret = optional_u8(matches, "min_fret", DEFAULT_MIN_FRET)?;
+    let max_span = optional_u8(matches, "max_span", DEFAULT_MAX_SPAN)?;
     let default_max_fret =
-        if matches.get_one::<String>("max_fret").is_none() && min_fret >= DEFAULT_MAX_FRET {
+        if min_fret >= DEFAULT_MAX_FRET || min_fret + max_span > DEFAULT_MAX_FRET && min_fret > 0 {
             MAX_STANDARD_FRET
         } else {
             DEFAULT_MAX_FRET
         };
     let max_fret = optional_u8(matches, "max_fret", default_max_fret)?;
-    let max_span = optional_u8(matches, "max_span", DEFAULT_MAX_SPAN)?;
+    if min_fret > max_fret {
+        return Err(CliError::usage(format!(
+            "--min-fret {min_fret} cannot exceed --max-fret {max_fret}"
+        )));
+    }
     let limit = optional_usize(matches, "limit", DEFAULT_LIMIT)?;
     if limit > MAX_LIMIT {
         return Err(CliError::usage(format!(
@@ -304,8 +290,20 @@ fn cmd_voicings(matches: &ArgMatches) -> Result<(), CliError> {
 fn cmd_analyze(matches: &ArgMatches) -> Result<(), CliError> {
     let chord = required_string(matches, "chord")?;
     let (symbol, formula) = analyze_symbol(chord)?;
-    let notes = analysis_notes(&symbol, &formula);
-    let intervals = analysis_intervals(&symbol, &formula);
+    let (mut notes, mut intervals): (Vec<_>, Vec<_>) = formula
+        .tones()
+        .iter()
+        .map(|tone| (tone.note.to_string(), tone.interval.to_string()))
+        .unzip();
+    if let Some(bass) = symbol.bass()
+        && !formula
+            .tones()
+            .iter()
+            .any(|tone| tone.pitch_class == bass.pitch_class().value())
+    {
+        notes.push(bass.to_string());
+        intervals.push("bass".to_owned());
+    }
     if matches.get_flag("json") {
         let output = serde_json::json!({
             "symbol": symbol.name(),
@@ -319,46 +317,6 @@ fn cmd_analyze(matches: &ArgMatches) -> Result<(), CliError> {
     } else {
         print_analyze(&symbol, &notes, &intervals)
     }
-}
-
-fn analysis_notes(
-    symbol: &chordclaw_core::ChordSymbol,
-    formula: &chordclaw_core::ChordFormula,
-) -> Vec<String> {
-    let mut notes = formula
-        .tones()
-        .iter()
-        .map(|tone| tone.note.to_string())
-        .collect::<Vec<_>>();
-    if let Some(bass) = symbol.bass()
-        && !formula
-            .tones()
-            .iter()
-            .any(|tone| tone.pitch_class == bass.pitch_class().value())
-    {
-        notes.push(bass.to_string());
-    }
-    notes
-}
-
-fn analysis_intervals(
-    symbol: &chordclaw_core::ChordSymbol,
-    formula: &chordclaw_core::ChordFormula,
-) -> Vec<String> {
-    let mut intervals = formula
-        .tones()
-        .iter()
-        .map(|tone| tone.interval.to_string())
-        .collect::<Vec<_>>();
-    if let Some(bass) = symbol.bass()
-        && !formula
-            .tones()
-            .iter()
-            .any(|tone| tone.pitch_class == bass.pitch_class().value())
-    {
-        intervals.push("bass".to_owned());
-    }
-    intervals
 }
 
 fn cmd_completions(matches: &ArgMatches) -> Result<(), CliError> {
@@ -395,9 +353,9 @@ fn optional_u8(matches: &ArgMatches, name: &str, default: u8) -> Result<u8, CliE
     match matches.get_one::<String>(name) {
         // An unparseable flag value is a usage error (EX_USAGE), not a data
         // error: the bad input is the command line, not the chord payload.
-        Some(value) => value.parse::<u8>().map_err(|_| {
+        Some(value) => value.parse::<u8>().ok().filter(|&n| n <= MAX_STANDARD_FRET).ok_or_else(|| {
             CliError::usage(format!(
-                "invalid value '{value}' for {}: expected a whole number 0..=255",
+                "invalid value '{value}' for {}: expected a whole number 0..={MAX_STANDARD_FRET}",
                 flag_label(name)
             ))
         }),
@@ -417,45 +375,22 @@ fn optional_usize(matches: &ArgMatches, name: &str, default: usize) -> Result<us
     }
 }
 
-fn optional_instrument(matches: &ArgMatches) -> Result<Option<Instrument>, CliError> {
-    match matches.get_one::<String>("instrument") {
-        Some(value) => Instrument::parse(value).map(Some).map_err(CliError::from),
-        None => Ok(None),
-    }
-}
-
-fn optional_tuning(
-    matches: &ArgMatches,
-    instrument: Option<Instrument>,
-) -> Result<GuitarTuning, CliError> {
-    match matches.get_one::<String>("tuning") {
-        Some(value) => match instrument {
-            Some(instrument) => {
-                GuitarTuning::parse_for_instrument(value, instrument).map_err(CliError::from)
-            }
-            None => GuitarTuning::parse(value).map_err(CliError::from),
-        },
-        None => Ok(instrument.unwrap_or(Instrument::Guitar).default_tuning()),
-    }
-}
-
-fn identify_tuning(
-    matches: &ArgMatches,
-    instrument: Option<Instrument>,
-    fingering_text: &str,
-) -> Result<GuitarTuning, CliError> {
-    if matches.get_one::<String>("tuning").is_some() {
-        return optional_tuning(matches, instrument);
-    }
-
-    let instrument = match instrument {
-        Some(instrument) => instrument,
-        None => {
-            let string_count = Fingering::string_count_from_input(fingering_text)?;
-            Instrument::from_string_count(string_count)?
+fn resolve_tuning(matches: &ArgMatches, fingering: Option<&str>) -> Result<GuitarTuning, CliError> {
+    let instrument = matches
+        .get_one::<String>("instrument")
+        .map(|value| Instrument::parse(value))
+        .transpose()
+        .map_err(|error| CliError::usage(format!("--instrument: {error}")))?;
+    let text = matches
+        .get_one::<String>("tuning")
+        .map_or("", String::as_str);
+    GuitarTuning::resolve(instrument, text, fingering).map_err(|error| {
+        if text.trim().is_empty() {
+            CliError::from(error)
+        } else {
+            CliError::usage(format!("--tuning: {error}"))
         }
-    };
-    Ok(instrument.default_tuning())
+    })
 }
 
 fn write_json<T: serde::Serialize>(value: &T) -> Result<(), CliError> {
@@ -603,7 +538,13 @@ fn print_identify(
     }
     if diagram {
         write_stdout(writeln!(out))?;
-        print_identify_diagram(&mut out, fingering, tuning, result)?;
+        write_stdout(writeln!(out, "Diagram:"))?;
+        print_diagram(
+            &mut out,
+            &tuning,
+            fingering.frets(),
+            result.notes.iter().map(|note| note.note),
+        )?;
     }
 
     Ok(())
@@ -697,67 +638,26 @@ fn print_voicings(
     } else {
         0
     };
-    if explain && has_omissions {
-        write_stdout(writeln!(
-            out,
-            "{:<compact_width$} | {:>score_width$} | {:<notes_width$} | OMIT",
-            "COMPACT", "SCORE", "NOTES"
-        ))?;
-        write_stdout(writeln!(
-            out,
-            "{}",
-            "-".repeat(compact_width + score_width + notes_width + 13)
-        ))?;
-    } else if explain {
-        write_stdout(writeln!(
-            out,
-            "{:<compact_width$} | {:>score_width$} | NOTES",
-            "COMPACT", "SCORE"
-        ))?;
-        write_stdout(writeln!(
-            out,
-            "{}",
-            "-".repeat(compact_width + score_width + 11)
-        ))?;
-    } else if has_omissions {
-        write_stdout(writeln!(
-            out,
-            "{:<compact_width$} | {:<notes_width$} | OMIT",
-            "COMPACT", "NOTES"
-        ))?;
-        write_stdout(writeln!(
-            out,
-            "{}",
-            "-".repeat(compact_width + notes_width + 10)
-        ))?;
-    } else {
-        write_stdout(writeln!(out, "{:<compact_width$} | NOTES", "COMPACT"))?;
-        write_stdout(writeln!(out, "{}", "-".repeat(compact_width + 8)))?;
+    let mut header = format!("{:<compact_width$} | ", "COMPACT");
+    if explain {
+        header.push_str(&format!("{:>score_width$} | ", "SCORE"));
     }
+    if has_omissions {
+        header.push_str(&format!("{:<notes_width$} | OMIT", "NOTES"));
+    } else {
+        header.push_str("NOTES");
+    }
+    write_stdout(writeln!(out, "{header}\n{}", "-".repeat(header.len())))?;
     for result in results {
-        if explain && has_omissions {
-            write_stdout(write!(
-                out,
-                "{:<compact_width$} | {:>score_width$} | ",
-                result.compact, result.score
-            ))?;
-            write_padded_joined_strings(&mut out, &result.notes, " ", notes_width)?;
-            write_stdout(write!(out, " | "))?;
-            write_stdout(write_joined_strings(&mut out, &result.omissions, ","))?;
-        } else if explain {
-            write_stdout(write!(
-                out,
-                "{:<compact_width$} | {:>score_width$} | ",
-                result.compact, result.score
-            ))?;
-            write_stdout(write_joined_strings(&mut out, &result.notes, " "))?;
-        } else if has_omissions {
-            write_stdout(write!(out, "{:<compact_width$} | ", result.compact))?;
+        write_stdout(write!(out, "{:<compact_width$} | ", result.compact))?;
+        if explain {
+            write_stdout(write!(out, "{:>score_width$} | ", result.score))?;
+        }
+        if has_omissions {
             write_padded_joined_strings(&mut out, &result.notes, " ", notes_width)?;
             write_stdout(write!(out, " | "))?;
             write_stdout(write_joined_strings(&mut out, &result.omissions, ","))?;
         } else {
-            write_stdout(write!(out, "{:<compact_width$} | ", result.compact))?;
             write_stdout(write_joined_strings(&mut out, &result.notes, " "))?;
         }
         // Stop once the downstream pipe closes (e.g. `| head`) instead of
@@ -801,7 +701,7 @@ fn print_voicing_diagram_block(
     write_stdout(write!(out, " notes="))?;
     write_stdout(write_joined_strings(out, &result.notes, " "))?;
     write_stdout(writeln!(out))?;
-    let status = print_voicing_diagram(out, tuning, result)?;
+    let status = print_diagram(out, &tuning, &result.frets, result.notes.iter())?;
     if let Some(score_context) = score_context {
         let breakdown = score_context.breakdown(&result.frets)?;
         return write_score_breakdown(out, result.compact.as_str(), &breakdown);
@@ -809,48 +709,25 @@ fn print_voicing_diagram_block(
     Ok(status)
 }
 
-fn print_identify_diagram(
+fn print_diagram(
     out: &mut impl Write,
-    fingering: &Fingering,
-    tuning: GuitarTuning,
-    result: &IdentifyResult,
-) -> Result<(), CliError> {
-    write_stdout(writeln!(out, "Diagram:"))?;
-    for string in (0..tuning.string_count()).rev() {
-        write_stdout(write!(out, "{:>3}|", tuning.notes()[string].to_string()))?;
-        write_fret_cell(out, fingering.frets()[string])?;
-        if let Some(note) = result.notes.iter().find(|note| note.string == string) {
-            write_stdout(write!(out, " {}", note.note))?;
-        }
-        write_stdout(writeln!(out))?;
-    }
-    Ok(())
-}
-
-fn print_voicing_diagram(
-    out: &mut impl Write,
-    tuning: GuitarTuning,
-    result: &Voicing,
+    tuning: &GuitarTuning,
+    frets: &[Option<u8>],
+    mut notes: impl DoubleEndedIterator<Item = impl fmt::Display>,
 ) -> Result<StdoutStatus, CliError> {
-    let mut note_by_string = [None::<&str>; GUITAR8_STRING_COUNT];
-    let mut note_idx = 0usize;
-    for (string, fret) in result.frets.iter().enumerate() {
-        if fret.is_some() {
-            note_by_string[string] = result.notes.get(note_idx).map(String::as_str);
-            note_idx += 1;
-        }
-    }
-
-    let mut status = StdoutStatus::Open;
-    for string in (0..tuning.string_count()).rev() {
+    for (string, &fret) in frets.iter().enumerate().rev() {
         write_stdout(write!(out, "{:>3}|", tuning.notes()[string].to_string()))?;
-        write_fret_cell(out, result.frets[string])?;
-        if let Some(note) = note_by_string[string] {
+        write_fret_cell(out, fret)?;
+        if fret.is_some()
+            && let Some(note) = notes.next_back()
+        {
             write_stdout(write!(out, " {note}"))?;
         }
-        status = write_stdout(writeln!(out))?;
+        if write_stdout(writeln!(out))?.is_closed() {
+            return Ok(StdoutStatus::Closed);
+        }
     }
-    Ok(status)
+    Ok(StdoutStatus::Open)
 }
 
 fn write_fret_cell(out: &mut impl Write, fret: Option<u8>) -> Result<(), CliError> {

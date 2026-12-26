@@ -3,15 +3,16 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
+use crate::ChordClawError;
 use crate::candidate_record::{CandidateFormulaSummary, CandidateRecord, CandidateToneSummary};
-use crate::formula::{ChordFormula, ChordTone, natural_semitones};
+use crate::formula::{ChordFormula, natural_semitones};
 use crate::inline_vec::InlineVec;
+use crate::notes::prefer_flat_pitch;
 use crate::notes::{
     Fingering, GuitarTuning, NoteName, PitchClass, PitchSet, PlayedFingeringCore, PlayedNote,
     STANDARD_TUNING, play_fingering_core,
 };
-use crate::symbol::{Alteration, ChordSpec, Extension, MAX_OMISSIONS, Quality, Seventh};
-use crate::{ChordClawError, MAX_NOTE_ACCIDENTALS};
+use crate::symbol::{ChordSpec, MAX_OMISSIONS, Quality, Seventh};
 
 const MAX_IDENTIFY_ANALYSES: usize = 25;
 
@@ -133,11 +134,9 @@ fn identify_core(
             }
 
             let missing = candidate.formula_set.difference(played.set);
-            if let Some(omissions) = inferred_omission_degrees_from_summary(
-                missing,
-                candidate.summary,
-                candidate.formula_set,
-            ) {
+            if let Some(omissions) =
+                inferred_omission_degrees(missing, candidate.summary, candidate.formula_set)
+            {
                 candidates.consider(AnalysisCandidate::new(
                     candidate,
                     bass,
@@ -164,11 +163,9 @@ fn identify_core(
         }
 
         let missing = candidate.formula_set.difference(played.set);
-        if let Some(omissions) = inferred_omission_degrees_from_summary(
-            missing,
-            candidate.summary,
-            candidate.formula_set,
-        ) {
+        if let Some(omissions) =
+            inferred_omission_degrees(missing, candidate.summary, candidate.formula_set)
+        {
             candidates.consider(AnalysisCandidate::new(
                 candidate, bass, omissions, true, true, true,
             ));
@@ -183,21 +180,19 @@ fn materialize_identify_result(
     played: &PlayedFingeringCore,
     candidates: AnalysisCandidateSet<'_>,
 ) -> IdentifyResult {
-    let mut built = candidates.iter().map(AnalysisCandidate::materialize);
-    let first = built.next();
+    let mut remaining = candidates.iter();
+    let first = remaining
+        .next()
+        .map(|candidate| build_analysis(candidate, None));
     let primary_score = first.as_ref().map_or(0, |a| a.analysis.score);
     let notes = respell_played_notes(
         played.notes.as_slice(),
         first.as_ref().map(|a| &a.spellings),
     );
-    let primary = first.map(|mut analysis| {
-        analysis.analysis.class = AnalysisClass::Primary;
-        analysis.analysis
-    });
+    let primary = first.map(|built| built.analysis);
     let mut aliases = Vec::with_capacity(candidates.len().saturating_sub(1));
-    for mut alias in built {
-        alias.analysis.class = classify_alias(&alias.analysis, primary_score);
-        aliases.push(alias.analysis);
+    for candidate in remaining {
+        aliases.push(build_analysis(candidate, Some(primary_score)).analysis);
     }
 
     IdentifyResult {
@@ -313,10 +308,6 @@ mod generated_candidate_data_tests {
     }
 }
 
-pub(crate) fn prefer_flat_pitch(pitch: PitchClass) -> bool {
-    matches!(pitch.value(), 1 | 3 | 8 | 10)
-}
-
 fn respell_played_notes(
     notes: &[PlayedNote],
     spellings: Option<&[Option<NoteName>; 12]>,
@@ -329,9 +320,7 @@ fn respell_played_notes(
         .iter()
         .map(|played| {
             let mut respelled = *played;
-            if let Some(note) = spellings[usize::from(played.pitch_class)]
-                && note.accidental.unsigned_abs() <= 1
-            {
+            if let Some(note) = spellings[usize::from(played.pitch_class)] {
                 respelled.note = note;
             }
             respelled
@@ -341,39 +330,6 @@ fn respell_played_notes(
 
 pub(crate) fn inferred_omission_degrees(
     missing: PitchSet,
-    formula: &ChordFormula,
-) -> Option<InlineVec<InferredOmission, MAX_OMISSIONS>> {
-    if missing.is_empty() {
-        return Some(InlineVec::default());
-    }
-
-    let mut omissions = InlineVec::default();
-    for pitch in missing.iter() {
-        let tone = formula.tone_for_pitch(pitch)?;
-        if !can_infer_omission(tone, formula) {
-            return None;
-        }
-        if formula.tones.iter().any(|other| {
-            other.degree == tone.degree && !missing.contains(PitchClass(other.pitch_class))
-        }) {
-            return None;
-        }
-        push_unique_omission(&mut omissions, InferredOmission::from_degree(tone.degree)?);
-    }
-
-    if omissions.is_empty() {
-        return None;
-    }
-
-    if formula.pitch_set().difference(missing).len() < 2 {
-        return None;
-    }
-
-    Some(omissions)
-}
-
-fn inferred_omission_degrees_from_summary(
-    missing: PitchSet,
     summary: CandidateFormulaSummary,
     formula_set: PitchSet,
 ) -> Option<InlineVec<InferredOmission, MAX_OMISSIONS>> {
@@ -381,16 +337,16 @@ fn inferred_omission_degrees_from_summary(
         return Some(InlineVec::default());
     }
 
-    let mut omissions = InlineVec::default();
+    let mut omissions = InlineVec::<InferredOmission, MAX_OMISSIONS>::default();
     for pitch in missing.iter() {
         let tone = summary.tone_for_pitch(pitch)?;
-        if !can_infer_omission_from_summary(tone, summary) {
+        if !can_infer_omission(tone, summary) {
             return None;
         }
         if summary.has_degree_not_in(tone.degree, missing) {
             return None;
         }
-        push_unique_omission(&mut omissions, InferredOmission::from_degree(tone.degree)?);
+        omissions.insert_sorted_unique(InferredOmission::from_degree(tone.degree)?);
     }
 
     if omissions.is_empty() {
@@ -431,32 +387,13 @@ impl InferredOmission {
     }
 }
 
-fn push_unique_omission(
-    values: &mut InlineVec<InferredOmission, MAX_OMISSIONS>,
-    value: InferredOmission,
-) {
-    if !values.contains(&value) {
-        let _ = values.push(value);
-        values.sort_unstable();
-    }
-}
-
-pub(crate) fn can_infer_omission(tone: &ChordTone, formula: &ChordFormula) -> bool {
-    match tone.degree {
-        1 => formula.tones.len() >= 4,
-        3 => formula.tones.len() >= 4 && formula_has_seventh(formula),
-        5 => tone.interval.is_natural_fifth(),
-        _ => false,
-    }
-}
-
-fn can_infer_omission_from_summary(
+pub(crate) fn can_infer_omission(
     tone: CandidateToneSummary,
     summary: CandidateFormulaSummary,
 ) -> bool {
     match tone.degree {
         1 => summary.tone_count >= 4,
-        3 => summary.tone_count >= 4 && summary_has_seventh(summary),
+        3 => summary.tone_count >= 4 && summary.has_degree(7),
         5 => tone.is_natural_fifth(),
         _ => false,
     }
@@ -493,7 +430,7 @@ impl<'a> AnalysisCandidate<'a> {
         let root = record.root;
         let spec = &record.spec;
         let summary = record.summary;
-        let mut score = analysis_score(root, spec, summary, bass, omitted, show_chord_tone_bass);
+        let mut score = analysis_score(root, spec, summary, bass, &omissions, show_chord_tone_bass);
         for omission in &omissions {
             score += omission_score(*omission, summary);
         }
@@ -530,10 +467,6 @@ impl<'a> AnalysisCandidate<'a> {
             slash_bass,
             score,
         }
-    }
-
-    fn materialize(&self) -> BuiltAnalysis {
-        build_analysis(self)
     }
 }
 
@@ -634,7 +567,7 @@ fn compare_analysis_candidates(
 fn compare_symbol_key(left: &AnalysisCandidate<'_>, right: &AnalysisCandidate<'_>) -> Ordering {
     left.root
         .cmp(&right.root)
-        .then_with(|| compare_specs(left.spec, right.spec))
+        .then_with(|| left.spec.cmp(right.spec))
         .then(left.bass.value().cmp(&right.bass.value()))
         .then(left.omissions.as_slice().cmp(right.omissions.as_slice()))
         .then(left.omitted.cmp(&right.omitted))
@@ -668,23 +601,7 @@ fn visible_bass(candidate: &AnalysisCandidate<'_>) -> Option<PitchClass> {
     }
 }
 
-fn compare_specs(left: &ChordSpec, right: &ChordSpec) -> Ordering {
-    left.quality
-        .cmp(&right.quality)
-        .then(left.seventh.cmp(&right.seventh))
-        .then(left.extension.cmp(&right.extension))
-        .then(left.sixth.cmp(&right.sixth))
-        .then(left.alt.cmp(&right.alt))
-        .then(left.adds.as_slice().cmp(right.adds.as_slice()))
-        .then(
-            left.alterations
-                .as_slice()
-                .cmp(right.alterations.as_slice()),
-        )
-        .then(left.omissions.as_slice().cmp(right.omissions.as_slice()))
-}
-
-fn build_analysis(candidate: &AnalysisCandidate<'_>) -> BuiltAnalysis {
+fn build_analysis(candidate: &AnalysisCandidate<'_>, primary_score: Option<u32>) -> BuiltAnalysis {
     let formula = ChordFormula::from_parts(candidate.root, candidate.spec);
     let bass_name = formula
         .tone_for_pitch(candidate.bass)
@@ -733,14 +650,18 @@ fn build_analysis(candidate: &AnalysisCandidate<'_>) -> BuiltAnalysis {
             } else {
                 Confidence::Exact
             },
-            class: AnalysisClass::TheoreticalAlias,
+            class: primary_score.map_or(AnalysisClass::Primary, |score| {
+                classify_alias(candidate, bass_name, score)
+            }),
             score: candidate.score,
         },
         spellings,
     }
 }
 
-fn omission_strings(omissions: &InlineVec<InferredOmission, MAX_OMISSIONS>) -> Vec<String> {
+pub(crate) fn omission_strings(
+    omissions: &InlineVec<InferredOmission, MAX_OMISSIONS>,
+) -> Vec<String> {
     omissions
         .iter()
         .map(|omission| omission.degree().to_string())
@@ -760,7 +681,7 @@ fn slash_bass_name(root: NoteName, bass: PitchClass) -> NoteName {
         _ => 6,
     };
     let note = NoteName::spell_for_pitch(root.letter.advance(steps), bass);
-    if note.accidental.unsigned_abs() <= MAX_NOTE_ACCIDENTALS {
+    if !is_edge_spelling(note) {
         note
     } else {
         NoteName::simple_for_pitch(bass, prefer_flat_pitch(bass))
@@ -795,28 +716,42 @@ fn slash_bass_interval(root: NoteName, bass: PitchClass) -> u8 {
     (bass.value() + 12 - root.pitch_class().value()) % 12
 }
 
-fn classify_alias(analysis: &ChordAnalysis, primary_score: u32) -> AnalysisClass {
-    if analysis.score > primary_score.saturating_add(180) {
+fn classify_alias(
+    candidate: &AnalysisCandidate<'_>,
+    bass: NoteName,
+    primary_score: u32,
+) -> AnalysisClass {
+    if candidate.score > primary_score.saturating_add(180) {
         return AnalysisClass::TheoreticalAlias;
     }
 
-    if is_edge_root_spelling(&analysis.root) {
+    if is_edge_spelling(candidate.root)
+        || (visible_bass(candidate).is_some() && is_edge_spelling(bass))
+    {
         return AnalysisClass::TheoreticalAlias;
     }
 
-    if analysis.confidence == Confidence::Omitted {
-        return if is_useful_omitted_alias(analysis) {
+    if candidate.omitted {
+        return if candidate.omissions.as_slice() == [InferredOmission::Fifth]
+            || contextual_omission_adjustment(candidate.summary, &candidate.omissions) > 0
+            || is_rootless_shell(candidate.summary, &candidate.omissions)
+        {
             AnalysisClass::UsefulAlias
         } else {
             AnalysisClass::TheoreticalAlias
         };
     }
 
-    if analysis.intervals.len() <= 4
-        && analysis
-            .intervals
+    let summary = candidate.summary;
+    if summary.tone_count <= 4
+        && summary
+            .degree_by_pitch
             .iter()
-            .all(|interval| is_stable_alias_interval(interval))
+            .enumerate()
+            .all(|(idx, &degree)| {
+                !matches!(degree, 9 | 11 | 13)
+                    || i16::from(summary.semitone_by_pitch[idx]) == natural_semitones(degree)
+            })
     {
         AnalysisClass::UsefulAlias
     } else {
@@ -824,28 +759,10 @@ fn classify_alias(analysis: &ChordAnalysis, primary_score: u32) -> AnalysisClass
     }
 }
 
-fn is_edge_root_spelling(root: &str) -> bool {
-    matches!(root, "B#" | "E#" | "Cb" | "Fb")
-}
-
-fn is_stable_alias_interval(interval: &str) -> bool {
-    matches!(
-        interval,
-        "1" | "2"
-            | "b3"
-            | "3"
-            | "4"
-            | "b5"
-            | "5"
-            | "#5"
-            | "6"
-            | "bb7"
-            | "b7"
-            | "7"
-            | "9"
-            | "11"
-            | "13"
-    )
+fn is_edge_spelling(note: NoteName) -> bool {
+    note.accidental.unsigned_abs() > 1
+        || (note.accidental != 0
+            && NoteName::simple_for_pitch(note.pitch_class(), false).accidental == 0)
 }
 
 fn omission_score(omission: InferredOmission, summary: CandidateFormulaSummary) -> u32 {
@@ -858,7 +775,7 @@ fn omission_score(omission: InferredOmission, summary: CandidateFormulaSummary) 
             }
         }
         InferredOmission::Third => {
-            if summary.tone_count == 4 && summary_has_intervals(summary, &["b7"]) {
+            if summary.tone_count == 4 && summary.has_interval(7, -1) {
                 420
             } else {
                 500
@@ -904,7 +821,7 @@ fn rooted_seventh_omitted_third_bonus(
     if omitted
         && bass == root.pitch_class()
         && omissions == [InferredOmission::Third]
-        && summary_has_seventh(summary)
+        && summary.has_degree(7)
         && !summary_has_altered_fifth(summary)
     {
         180
@@ -918,18 +835,22 @@ fn analysis_score(
     spec: &ChordSpec,
     summary: CandidateFormulaSummary,
     bass: PitchClass,
-    omitted: bool,
+    omissions: &[InferredOmission],
     penalize_chord_tone_bass: bool,
 ) -> u32 {
+    let omitted = !omissions.is_empty();
     let mut score = 0u32;
     if bass != root.pitch_class() && penalize_chord_tone_bass {
-        score += if omitted {
+        // With only the root missing, a complete upper structure still has a functional bass.
+        let rootless = omissions == [InferredOmission::Root]
+            && is_contextual_rootless_upper_alias(summary, omissions);
+        score += if omitted && !rootless {
             400
         } else {
             chord_tone_bass_penalty_from_summary(summary, bass).unwrap_or(400)
         };
     }
-    score += u32::try_from(spec_suffix_len(spec)).unwrap_or(100);
+    score += u32::try_from(spec.suffix_len()).unwrap_or(100);
     score += u32::from(root.accidental.unsigned_abs()) * 8;
     score += root_spelling_penalty(root);
     score += u32::from(summary.tone_count) * 4;
@@ -970,117 +891,6 @@ fn analysis_score(
         score = score.saturating_sub(40);
     }
     score
-}
-
-fn spec_suffix_len(spec: &ChordSpec) -> usize {
-    if spec.quality == Quality::Power {
-        return 1;
-    }
-    if spec.alt {
-        return 3;
-    }
-    if is_special_half_dim(spec) {
-        return 4;
-    }
-
-    let has_numbered_harmony =
-        spec.sixth || spec.seventh != Seventh::None || spec.extension.is_some();
-    let deferred_sus_len = match spec.quality {
-        Quality::Sus2 | Quality::Sus4 => 4,
-        _ => 0,
-    };
-
-    let mut len = match spec.quality {
-        Quality::Major | Quality::Power => 0,
-        Quality::Minor => 1,
-        Quality::Diminished | Quality::Augmented => 3,
-        Quality::Sus2 | Quality::Sus4 if !has_numbered_harmony => deferred_sus_len,
-        Quality::Sus2 | Quality::Sus4 => 0,
-    };
-
-    if spec.sixth {
-        len += 1;
-        if spec.adds.contains(&9) {
-            len += 2;
-        }
-    }
-
-    match spec.extension {
-        Some(extension) => len += extension_suffix_len(spec, extension),
-        None => {
-            len += match spec.seventh {
-                Seventh::None => 0,
-                Seventh::Minor | Seventh::Diminished => 1,
-                Seventh::Major if spec.quality == Quality::Minor => 6,
-                Seventh::Major => 4,
-            };
-        }
-    }
-
-    if has_numbered_harmony {
-        len += deferred_sus_len;
-    }
-
-    for add in &spec.adds {
-        if spec.sixth && *add == 9 {
-            continue;
-        }
-        len += 3 + decimal_len(*add);
-    }
-
-    for alteration in &spec.alterations {
-        let alteration_len =
-            alteration.accidental.unsigned_abs() as usize + decimal_len(alteration.degree);
-        if len == 0 && alteration.accidental != 0 {
-            len += alteration_len + 2;
-        } else {
-            len += alteration_len;
-        }
-    }
-
-    for omission in &spec.omissions {
-        len += 2 + decimal_len(*omission);
-    }
-
-    len
-}
-
-fn is_special_half_dim(spec: &ChordSpec) -> bool {
-    spec.quality == Quality::Minor
-        && spec.seventh == Seventh::Minor
-        && spec.extension.is_none()
-        && !spec.sixth
-        && spec.adds.is_empty()
-        && spec.omissions.is_empty()
-        && spec.alterations.as_slice()
-            == [Alteration {
-                degree: 5,
-                accidental: -1,
-            }]
-}
-
-fn extension_suffix_len(spec: &ChordSpec, extension: Extension) -> usize {
-    let text_len = match extension {
-        Extension::Ninth => 1,
-        Extension::Eleventh | Extension::Thirteenth => 2,
-    };
-    if spec.seventh == Seventh::Major && spec.quality == Quality::Minor {
-        5 + text_len
-    } else if spec.seventh == Seventh::Major {
-        3 + text_len
-    } else {
-        text_len
-    }
-}
-
-const fn decimal_len(value: u8) -> usize {
-    if value >= 100 {
-        3
-    } else if value >= 10 {
-        2
-    } else {
-        1
-    }
 }
 
 fn contextual_omission_adjustment(
@@ -1126,14 +936,20 @@ fn is_contextual_altered_upper_alias(
         && omissions
             .iter()
             .all(|omission| matches!(*omission, InferredOmission::Root | InferredOmission::Third))
-        && summary_has_intervals(summary, &["b7", "b9", "#9", "b13"])
+        && summary.has_interval(7, -1)
+        && summary.has_interval(9, -1)
+        && summary.has_interval(9, 1)
+        && summary.has_interval(13, -1)
 }
 
 fn is_contextual_rootless_diminished_seventh_alias(
     summary: CandidateFormulaSummary,
     omissions: &[InferredOmission],
 ) -> bool {
-    omissions == [InferredOmission::Root] && summary_has_intervals(summary, &["b3", "b5", "bb7"])
+    omissions == [InferredOmission::Root]
+        && summary.has_interval(3, -1)
+        && summary.has_interval(5, -1)
+        && summary.has_interval(7, -2)
 }
 
 fn is_contextual_rootless_half_diminished_alias(
@@ -1142,19 +958,15 @@ fn is_contextual_rootless_half_diminished_alias(
 ) -> bool {
     omissions == [InferredOmission::Root]
         && summary.tone_count == 4
-        && summary_has_intervals(summary, &["b3", "b5", "b7"])
-}
-
-fn formula_has_seventh(formula: &ChordFormula) -> bool {
-    formula.tones.iter().any(|tone| tone.degree == 7)
+        && summary.has_interval(3, -1)
+        && summary.has_interval(5, -1)
+        && summary.has_interval(7, -1)
 }
 
 fn summary_supports_rootless_upper_alias(summary: CandidateFormulaSummary) -> bool {
-    summary.has_upper_structure() && summary.has_degree(7) && summary.has_interval(3, 0)
-}
-
-fn summary_has_seventh(summary: CandidateFormulaSummary) -> bool {
-    summary.has_degree(7)
+    summary.has_upper_structure()
+        && summary.has_degree(3)
+        && (summary.has_interval(7, -1) || summary.has_interval(7, 0))
 }
 
 fn summary_has_altered_fifth(summary: CandidateFormulaSummary) -> bool {
@@ -1168,123 +980,14 @@ fn summary_has_altered_fifth(summary: CandidateFormulaSummary) -> bool {
     false
 }
 
-fn summary_has_intervals(summary: CandidateFormulaSummary, intervals: &[&str]) -> bool {
-    intervals.iter().all(|interval| {
-        let Some((degree, accidental_delta)) = interval_label(interval) else {
-            return false;
-        };
-        summary.has_interval(degree, accidental_delta)
-    })
-}
-
-fn interval_label(label: &str) -> Option<(u8, i16)> {
-    let (degree, accidental_delta) = match label {
-        "1" => (1, 0),
-        "2" => (2, 0),
-        "b3" => (3, -1),
-        "3" => (3, 0),
-        "4" => (4, 0),
-        "b5" => (5, -1),
-        "5" => (5, 0),
-        "#5" => (5, 1),
-        "6" => (6, 0),
-        "bb7" => (7, -2),
-        "b7" => (7, -1),
-        "7" => (7, 0),
-        "b9" => (9, -1),
-        "9" => (9, 0),
-        "#9" => (9, 1),
-        "11" => (11, 0),
-        "#11" => (11, 1),
-        "b13" => (13, -1),
-        "13" => (13, 0),
-        _ => return None,
-    };
-    Some((degree, accidental_delta))
-}
-
-fn is_useful_omitted_alias(analysis: &ChordAnalysis) -> bool {
-    if analysis.omissions == ["5"] {
-        return true;
-    }
-
-    is_useful_rootless_upper_alias(analysis)
-        || is_useful_altered_upper_alias(analysis)
-        || is_useful_rootless_diminished_seventh_alias(analysis)
-        || is_useful_rootless_half_diminished_alias(analysis)
-}
-
-fn is_useful_rootless_upper_alias(analysis: &ChordAnalysis) -> bool {
-    analysis.omissions.iter().any(|omission| omission == "1")
-        && analysis
-            .omissions
-            .iter()
-            .all(|omission| matches!(omission.as_str(), "1" | "5"))
-        && (analysis
-            .intervals
-            .len()
-            .saturating_sub(analysis.omissions.len())
-            >= 4
-            || analysis_has_dominant_ninth_shell(analysis)
-            || analysis_has_altered_dominant_upper(analysis))
-        && !analysis
-            .intervals
-            .iter()
-            .any(|interval| matches!(interval.as_str(), "b5" | "#5"))
-        && analysis
-            .intervals
-            .iter()
-            .any(|interval| matches!(interval.as_str(), "b7" | "7"))
-        && analysis.intervals.iter().any(|interval| {
-            matches!(
-                interval.as_str(),
-                "b9" | "9" | "#9" | "11" | "#11" | "b13" | "13"
-            )
-        })
-}
-
-fn analysis_has_altered_dominant_upper(analysis: &ChordAnalysis) -> bool {
-    analysis
-        .intervals
-        .iter()
-        .any(|interval| matches!(interval.as_str(), "b7"))
-        && analysis
-            .intervals
-            .iter()
-            .any(|interval| matches!(interval.as_str(), "b9" | "#9" | "#11" | "b13"))
-}
-
-fn analysis_has_dominant_ninth_shell(analysis: &ChordAnalysis) -> bool {
-    ["3", "b7", "9"]
-        .iter()
-        .all(|interval| analysis.intervals.iter().any(|value| value == interval))
-}
-
-fn is_useful_altered_upper_alias(analysis: &ChordAnalysis) -> bool {
-    analysis.omissions.iter().any(|omission| omission == "1")
-        && analysis.omissions.iter().any(|omission| omission == "3")
-        && analysis
-            .omissions
-            .iter()
-            .all(|omission| matches!(omission.as_str(), "1" | "3"))
-        && ["b7", "b9", "#9", "b13"]
-            .iter()
-            .all(|interval| analysis.intervals.iter().any(|value| value == interval))
-}
-
-fn is_useful_rootless_diminished_seventh_alias(analysis: &ChordAnalysis) -> bool {
-    analysis.omissions == ["1"]
-        && ["b3", "b5", "bb7"]
-            .iter()
-            .all(|interval| analysis.intervals.iter().any(|value| value == interval))
-}
-
-fn is_useful_rootless_half_diminished_alias(analysis: &ChordAnalysis) -> bool {
-    analysis.omissions == ["1"]
-        && analysis.intervals.len() == 4
-        && ["b3", "b5", "b7"]
-            .iter()
-            .all(|interval| analysis.intervals.iter().any(|value| value == interval))
+fn is_rootless_shell(summary: CandidateFormulaSummary, omissions: &[InferredOmission]) -> bool {
+    omissions == [InferredOmission::Root, InferredOmission::Fifth]
+        && summary.has_interval(7, -1)
+        && ((summary.has_interval(3, 0) && summary.has_interval(9, 0))
+            || summary.has_interval(9, -1)
+            || summary.has_interval(9, 1)
+            || summary.has_interval(11, 1)
+            || summary.has_interval(13, -1))
 }
 
 fn chord_tone_bass_penalty_from_summary(

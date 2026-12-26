@@ -21,6 +21,9 @@
   voicing with `Bb` in the bass should render as `C7/Bb`, not `C7/A#`.
 - Slash bass is modeled as a required lowest pitch. If the slash note is not a
   chord tone, voicing generation searches the chord tones plus that bass pitch.
+  A slash bass cannot restore an explicitly omitted pitch, even enharmonically.
+  For a non-chord bass, identification avoids double accidentals and uses a
+  natural note whenever possible.
 - Chord names are ranked analyses, not a single mathematical truth. The same
   pitch-class set can have multiple valid names.
 - Identification candidate records and pitch-set indexes are generated at build
@@ -46,7 +49,8 @@ Voicings are generated from:
 2. parsed chord-symbol intervals;
 3. maximum fret;
 4. maximum non-open fret span;
-5. required bass constraint for slash chords, preferred root bass otherwise.
+5. required bass for slash chords, preferred root bass otherwise unless the
+   root was omitted or the tuning has a pitch drop between adjacent strings.
 
 There is no built-in `C = x32010` style table.
 
@@ -66,6 +70,10 @@ Post-bonus penalties cannot be erased by open-position bonuses. They demote
 triad omissions, excessive internal or trailing mutes, sparse duplicate stacks,
 open-position shapes that fret past an already-valid open chord tone, and grips
 that require more than four fingers after barre candidates are accounted for.
+
+An open substitution must preserve required pitches and any satisfied bass
+preference. Six-string guitar barres can start on the second string when the
+lowest string is muted and the remaining five strings are fretted.
 
 When more than four strings are fretted, the scorer finds the minimum finger
 count under its barre rules. An open string or lower fret blocks a barre.

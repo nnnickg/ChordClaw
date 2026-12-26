@@ -3,9 +3,7 @@ use std::borrow::Cow;
 use crate::formula::raw_tones_without_omissions;
 use crate::inline_vec::InlineVec;
 use crate::notes::{NoteLetter, NoteName};
-use crate::symbol::{
-    Alteration, ChordSpec, Extension, Quality, Seventh, alteration_prefix, is_supported_alteration,
-};
+use crate::symbol::{Alteration, ChordSpec, Extension, Quality, Seventh, is_supported_alteration};
 use crate::{ChordClawError, MAX_NOTE_ACCIDENTALS};
 
 pub(crate) fn normalize_chart_glyphs(input: &str) -> Cow<'_, str> {
@@ -108,52 +106,23 @@ fn is_six_nine_slash(input: &str, slash_idx: usize) -> bool {
 }
 
 pub(crate) fn parse_descriptor(input: &str) -> Result<ChordSpec, ChordClawError> {
-    let text = normalize_descriptor_text(input)?;
+    let mut grouped = false;
 
     let mut spec = ChordSpec::default();
     let mut explicit_quality = false;
     let mut half_diminished_can_extend = false;
-    let mut rest = text.as_ref();
-
-    if !starts_with_major_extension(rest)
-        && let Some(next) = take_prefix(rest, &["min", "Min", "MIN"])
-    {
-        set_quality(&mut spec, &mut explicit_quality, Quality::Minor, "m")?;
-        rest = next;
-    } else if !starts_with_major_extension(rest)
-        && let Some(next) = take_prefix(rest, &["maj", "Maj", "MAJ"])
-    {
-        set_quality(&mut spec, &mut explicit_quality, Quality::Major, "maj")?;
-        rest = next;
-    } else if !starts_with_major_extension(rest)
-        && let Some(next) = take_prefix(rest, &["m", "-"])
-    {
-        set_quality(&mut spec, &mut explicit_quality, Quality::Minor, "m")?;
-        rest = next;
-    } else if !starts_with_major_extension(rest)
-        && let Some(next) = take_prefix(rest, &["M"])
-    {
-        set_quality(&mut spec, &mut explicit_quality, Quality::Major, "maj")?;
-        rest = next;
-    } else if let Some(next) = take_prefix(rest, &["dim", "Dim", "DIM", "o", "°"]) {
-        set_quality(&mut spec, &mut explicit_quality, Quality::Diminished, "dim")?;
-        rest = next;
-    } else if let Some(next) = take_prefix(rest, &["aug", "Aug", "AUG", "+"]) {
-        set_quality(&mut spec, &mut explicit_quality, Quality::Augmented, "aug")?;
-        rest = next;
-    } else if let Some(next) = take_prefix(rest, &["sus2", "Sus2", "SUS2"]) {
-        set_quality(&mut spec, &mut explicit_quality, Quality::Sus2, "sus2")?;
-        rest = next;
-    } else if let Some(next) = take_prefix(rest, &["sus4", "Sus4", "SUS4", "sus", "Sus", "SUS"]) {
-        set_quality(&mut spec, &mut explicit_quality, Quality::Sus4, "sus4")?;
-        rest = next;
-    } else if let Some(next) = take_prefix(rest, &["5"]) {
-        set_quality(&mut spec, &mut explicit_quality, Quality::Power, "5")?;
-        rest = next;
-    }
-
+    let mut rest = input;
     while !rest.is_empty() {
-        if let Some(next) = take_prefix(rest, &["ø7", "Ø7"]) {
+        if let Some(next) = rest.strip_prefix('(') {
+            if grouped || next.starts_with(')') {
+                return Err(ChordClawError::new("invalid chord descriptor group"));
+            }
+            grouped = true;
+            rest = next;
+        } else if grouped && let Some(next) = rest.strip_prefix(')') {
+            grouped = false;
+            rest = next;
+        } else if let Some(next) = take_prefix(rest, &["ø7", "Ø7"]) {
             set_half_diminished(&mut spec, &mut explicit_quality, "ø7")?;
             rest = next;
         } else if let Some(next) = take_prefix(rest, &["ø", "Ø"]) {
@@ -184,6 +153,41 @@ pub(crate) fn parse_descriptor(input: &str) -> Result<ChordSpec, ChordClawError>
             take_prefix(rest, &["maj7", "Maj7", "MAJ7", "M7", "Δ7", "△7", "Δ", "△"])
         {
             set_seventh(&mut spec, Seventh::Major, "maj7")?;
+            rest = next;
+        } else if rest.len() == input.len()
+            && let Some(next) = take_prefix(rest, &["min", "Min", "MIN"])
+        {
+            set_quality(&mut spec, &mut explicit_quality, Quality::Minor, "m")?;
+            rest = next;
+        } else if rest.len() == input.len()
+            && let Some(next) = take_prefix(rest, &["maj", "Maj", "MAJ"])
+        {
+            set_quality(&mut spec, &mut explicit_quality, Quality::Major, "maj")?;
+            rest = next;
+        } else if rest.len() == input.len()
+            && let Some(next) = take_prefix(rest, &["m", "-"])
+        {
+            set_quality(&mut spec, &mut explicit_quality, Quality::Minor, "m")?;
+            rest = next;
+        } else if rest.len() == input.len()
+            && let Some(next) = take_prefix(rest, &["M"])
+        {
+            set_quality(&mut spec, &mut explicit_quality, Quality::Major, "maj")?;
+            rest = next;
+        } else if rest.len() == input.len()
+            && let Some(next) = take_prefix(rest, &["dim", "Dim", "DIM", "o", "°"])
+        {
+            set_quality(&mut spec, &mut explicit_quality, Quality::Diminished, "dim")?;
+            rest = next;
+        } else if rest.len() == input.len()
+            && let Some(next) = take_prefix(rest, &["aug", "Aug", "AUG", "+"])
+        {
+            set_quality(&mut spec, &mut explicit_quality, Quality::Augmented, "aug")?;
+            rest = next;
+        } else if rest.len() == input.len()
+            && let Some(next) = rest.strip_prefix('5')
+        {
+            set_quality(&mut spec, &mut explicit_quality, Quality::Power, "5")?;
             rest = next;
         } else if let Some(next) = take_prefix(rest, &["sus2", "Sus2", "SUS2"]) {
             set_quality(&mut spec, &mut explicit_quality, Quality::Sus2, "sus2")?;
@@ -255,14 +259,14 @@ pub(crate) fn parse_descriptor(input: &str) -> Result<ChordSpec, ChordClawError>
             set_sixth(&mut spec)?;
             rest = next;
         } else if let Some((alteration, next)) = take_alteration(rest) {
-            if spec.alterations.contains(&alteration) {
+            if !spec.alterations.insert_sorted_unique(alteration) {
                 return Err(duplicate_descriptor(&format!(
                     "{}{}",
-                    alteration_prefix(alteration.accidental),
+                    crate::notes::accidental_text(alteration.accidental),
                     alteration.degree
                 )));
             }
-            upsert_alteration(&mut spec.alterations, alteration);
+
             rest = next;
         } else {
             return Err(ChordClawError::new(format!(
@@ -271,88 +275,14 @@ pub(crate) fn parse_descriptor(input: &str) -> Result<ChordSpec, ChordClawError>
         }
     }
 
+    if grouped {
+        return Err(ChordClawError::new(
+            "invalid chord descriptor: unclosed '('",
+        ));
+    }
     validate_descriptor(&spec)?;
     normalize_spec(&mut spec);
     Ok(spec)
-}
-
-fn normalize_descriptor_text(input: &str) -> Result<Cow<'_, str>, ChordClawError> {
-    if !input
-        .chars()
-        .any(|ch| ch.is_whitespace() || ch == '(' || ch == ')')
-    {
-        return Ok(Cow::Borrowed(input));
-    }
-
-    let mut out = String::new();
-    let mut chars = input.char_indices().peekable();
-    while let Some((idx, ch)) = chars.next() {
-        if ch.is_whitespace() {
-            return Err(ChordClawError::new(format!(
-                "invalid chord descriptor: whitespace inside '{input}'"
-            )));
-        }
-        match ch {
-            '(' => {
-                let start = idx + ch.len_utf8();
-                let Some((end, _)) = chars.by_ref().find(|(_, inner)| *inner == ')') else {
-                    return Err(ChordClawError::new(format!(
-                        "invalid chord descriptor: unclosed '(' in '{input}'"
-                    )));
-                };
-                let group = &input[start..end];
-                if group.is_empty()
-                    || group
-                        .chars()
-                        .any(|inner| inner.is_whitespace() || inner == '(' || inner == ')')
-                    || !parenthesized_descriptor_group_is_valid(group)
-                {
-                    return Err(ChordClawError::new(format!(
-                        "invalid chord descriptor group '({group})'"
-                    )));
-                }
-                out.push_str(group);
-            }
-            ')' => {
-                return Err(ChordClawError::new(format!(
-                    "invalid chord descriptor: unmatched ')' in '{input}'"
-                )));
-            }
-            _ => out.push(ch),
-        }
-    }
-
-    Ok(Cow::Owned(out))
-}
-
-fn parenthesized_descriptor_group_is_valid(mut input: &str) -> bool {
-    while !input.is_empty() {
-        let Some(next) = take_descriptor_token(input) else {
-            return false;
-        };
-        if next.len() == input.len() {
-            return false;
-        }
-        input = next;
-    }
-    true
-}
-
-fn take_descriptor_token(input: &str) -> Option<&str> {
-    if let Some(next) = take_prefix(
-        input,
-        &[
-            "maj13", "Maj13", "MAJ13", "M13", "Δ13", "△13", "maj11", "Maj11", "MAJ11", "M11",
-            "Δ11", "△11", "maj9", "Maj9", "MAJ9", "M9", "Δ9", "△9", "maj7", "Maj7", "MAJ7", "M7",
-            "Δ7", "△7", "add13", "add11", "add4", "add9", "add2", "omit5", "omit3", "omit1", "no5",
-            "no3", "no1", "sus2", "Sus2", "SUS2", "sus4", "Sus4", "SUS4", "sus", "Sus", "SUS",
-            "alt", "Alt", "ALT", "ø7", "Ø7", "ø", "Ø", "13", "11", "9", "6/9", "69", "7", "6", "Δ",
-            "△",
-        ],
-    ) {
-        return Some(next);
-    }
-    take_alteration(input).map(|(_, next)| next)
 }
 
 fn duplicate_descriptor(token: &str) -> ChordClawError {
@@ -421,10 +351,10 @@ pub(crate) fn push_unique_descriptor<const N: usize>(
     value: u8,
     token: &str,
 ) -> Result<(), ChordClawError> {
-    if values.contains(&value) {
+    if !values.insert_sorted_unique(value) {
         return Err(duplicate_descriptor(token));
     }
-    push_unique(values, value);
+
     Ok(())
 }
 
@@ -461,13 +391,10 @@ fn set_half_diminished(
 
     spec.quality = Quality::Minor;
     spec.seventh = Seventh::Minor;
-    upsert_alteration(
-        &mut spec.alterations,
-        Alteration {
-            degree: 5,
-            accidental: -1,
-        },
-    );
+    spec.alterations.insert_sorted_unique(Alteration {
+        degree: 5,
+        accidental: -1,
+    });
     *explicit_quality = true;
     Ok(())
 }
@@ -522,13 +449,16 @@ pub(crate) fn validate_descriptor(spec: &ChordSpec) -> Result<(), ChordClawError
     {
         return Err(ChordClawError::new(format!(
             "invalid chord descriptor: unsupported alteration '{}{}'",
-            alteration_prefix(alteration.accidental),
+            crate::notes::accidental_text(alteration.accidental),
             alteration.degree
         )));
     }
 
     if let Some(extension) = spec.extension {
         let degree = extension_degree(extension);
+        if let Some(add) = spec.adds.iter().find(|&&add| add == 9 || add == degree) {
+            return Err(duplicate_descriptor(&format!("add{add}")));
+        }
         if spec
             .alterations
             .iter()
@@ -597,16 +527,6 @@ pub(crate) fn take_prefix<'a>(input: &'a str, prefixes: &[&str]) -> Option<&'a s
         .find_map(|prefix| input.strip_prefix(prefix))
 }
 
-fn starts_with_major_extension(input: &str) -> bool {
-    [
-        "maj13", "Maj13", "MAJ13", "M13", "Δ13", "△13", "maj11", "Maj11", "MAJ11", "M11", "Δ11",
-        "△11", "maj9", "Maj9", "MAJ9", "M9", "Δ9", "△9", "maj7", "Maj7", "MAJ7", "M7", "Δ7", "△7",
-        "Δ", "△",
-    ]
-    .iter()
-    .any(|prefix| input.starts_with(prefix))
-}
-
 pub(crate) fn take_alteration(input: &str) -> Option<(Alteration, &str)> {
     let mut chars = input.char_indices();
     let (_, first) = chars.next()?;
@@ -632,9 +552,8 @@ pub(crate) fn take_alteration(input: &str) -> Option<(Alteration, &str)> {
     }
     let rest = &input[end..];
 
-    for degree in [13u8, 11, 9, 5] {
-        let text = degree.to_string();
-        if let Some(next) = rest.strip_prefix(&text) {
+    for (degree, text) in [(13, "13"), (11, "11"), (9, "9"), (5, "5")] {
+        if let Some(next) = rest.strip_prefix(text) {
             return Some((Alteration { degree, accidental }, next));
         }
     }
@@ -647,25 +566,6 @@ fn default_seventh_for_extension(quality: Quality) -> Seventh {
     } else {
         Seventh::Minor
     }
-}
-
-pub(crate) fn push_unique<const N: usize>(values: &mut InlineVec<u8, N>, value: u8) {
-    if !values.contains(&value) {
-        let _ = values.push(value);
-        values.sort_unstable();
-    }
-}
-
-pub(crate) fn upsert_alteration<const N: usize>(
-    values: &mut InlineVec<Alteration, N>,
-    value: Alteration,
-) {
-    if values.contains(&value) {
-        return;
-    }
-
-    let _ = values.push(value);
-    values.sort_unstable();
 }
 
 pub(crate) fn normalize_spec(spec: &mut ChordSpec) {
@@ -686,6 +586,10 @@ pub(crate) fn normalize_spec(spec: &mut ChordSpec) {
         return;
     }
 
+    if spec.extension.is_none() && spec.seventh != Seventh::None && spec.adds.contains(&9) {
+        spec.adds.retain(|degree| *degree != 9);
+        spec.extension = Some(Extension::Ninth);
+    }
     if spec.extension.is_some() {
         spec.sixth = false;
     }
